@@ -1,0 +1,825 @@
+'use client';
+
+import dynamic from 'next/dynamic';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, X } from 'lucide-react';
+import { BgRefineModal } from '@/components/modals/BgRefineModal';
+import {
+  DuplicateModal,
+  type DuplicateModalSubmitOptions,
+} from '@/components/modals/DuplicateModal';
+import { ExportModal } from '@/components/modals/ExportModal';
+import {
+  NewSheetModal,
+  type NewSheetSubmitOptions,
+} from '@/components/modals/NewSheetModal';
+import { TraceModal } from '@/components/modals/TraceModal';
+import { RightDockPanel } from '@/components/panels/RightDockPanel';
+import { SHAPING_OPERATIONS } from '@/components/panels/ShapingToolbar';
+import { SpecForm } from '@/components/panels/SpecForm';
+import { DocumentTabBar } from '@/components/toolbar/DocumentTabBar';
+import { LeftToolbox } from '@/components/toolbar/LeftToolbox';
+import { TopToolbar } from '@/components/toolbar/TopToolbar';
+import { WelcomeScreen } from '@/components/welcome/WelcomeScreen';
+import {
+  autoTraceApi,
+  booleanShapesApi,
+  buildPrepressExportPayload,
+  duplicateLayoutApi,
+  exportPrepressApi,
+  exportProductionSpecApi,
+  quickTraceApi,
+  removeBackgroundApi,
+  triggerBlobDownload,
+} from '@/services/prepressApi';
+import { useCanvasStore } from '@/store/useCanvasStore';
+import { useLayerStore } from '@/store/useLayerStore';
+import {
+  type CreateProjectOptions,
+  useProjectStore,
+} from '@/store/useProjectStore';
+import { useSpecStore } from '@/store/useSpecStore';
+import { useThemeStore } from '@/store/useThemeStore';
+import type {
+  BooleanShapeOp,
+  ExportFormat,
+  ImagePipelineAction,
+  QuickTraceApiResponse,
+  SpecExportFormat,
+  TraceRequestOptions,
+} from '@/types/prepress';
+import { loadArtworkFile } from '@/utils/imageUpload';
+import { isClosedBooleanShape, shapeItemToWorldSvgPathMm } from '@/utils/shapeGeometry';
+
+const ArtboardCanvas = dynamic(() => import('./ArtboardCanvas'), {
+  ssr: false,
+  loading: () => (
+    <div className="flex h-full w-full items-center justify-center bg-slate-100 text-xs text-slate-500 dark:bg-slate-950 dark:text-slate-400">
+      กำลังเตรียมกระดานพิมพ์...
+    </div>
+  ),
+});
+
+interface ToastState {
+  message: string;
+  tone: 'info' | 'warning' | 'error';
+}
+
+export function PrepressWorkspace() {
+  const [fitSignal, setFitSignal] = useState(0);
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const [processingAction, setProcessingAction] = useState<ImagePipelineAction | null>(null);
+  const [isDuplicateModalOpen, setIsDuplicateModalOpen] = useState(false);
+  const [isDuplicating, setIsDuplicating] = useState(false);
+  const [sheetModalMode, setSheetModalMode] = useState<'create' | 'resize' | null>(null);
+  const [isExportModalOpen, setIsExportModalOpen] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
+  const [isSpecModalOpen, setIsSpecModalOpen] = useState(false);
+  const [specExportingFormat, setSpecExportingFormat] = useState<SpecExportFormat | null>(null);
+  const [isBgRefineModalOpen, setIsBgRefineModalOpen] = useState(false);
+  const [isTraceModalOpen, setIsTraceModalOpen] = useState(false);
+  const [shapingOp, setShapingOp] = useState<BooleanShapeOp | null>(null);
+
+  const paper = useCanvasStore((s) => s.paper);
+  const autoMark = useCanvasStore((s) => s.autoMark);
+  const pages = useCanvasStore((s) => s.pages);
+  const artworkItems = useCanvasStore((s) => s.artworkItems);
+  const vectorItems = useCanvasStore((s) => s.vectorItems);
+  const shapeItems = useCanvasStore((s) => s.shapeItems);
+  const textItems = useCanvasStore((s) => s.textItems);
+  const selectedItemId = useCanvasStore((s) => s.selectedItemId);
+  const lastDuplicateSummary = useCanvasStore((s) => s.lastDuplicateSummary);
+  const dieCutOffsetMm = useCanvasStore((s) => s.dieCutOffsetMm);
+  const addArtworkItem = useCanvasStore((s) => s.addArtworkItem);
+  const clearDuplicateSummary = useCanvasStore((s) => s.clearDuplicateSummary);
+  const layers = useLayerStore((s) => s.layers);
+
+  const activeView = useProjectStore((s) => s.activeView);
+  const activeProjectId = useProjectStore((s) => s.activeProjectId);
+  const hydrateRecentProjects = useProjectStore((s) => s.hydrateRecentProjects);
+  const createAndOpenProject = useProjectStore((s) => s.createAndOpenProject);
+  const saveActiveProject = useProjectStore((s) => s.saveActiveProject);
+  const importProjectFromJson = useProjectStore((s) => s.importProjectFromJson);
+  const exportActiveProjectJson = useProjectStore((s) => s.exportActiveProjectJson);
+  const generateNextUntitledName = useProjectStore((s) => s.generateNextUntitledName);
+  const hydrateTheme = useThemeStore((s) => s.hydrateTheme);
+
+  const isEditorActive = activeView === 'editor';
+
+  const showToast = useCallback((message: string, tone: 'info' | 'warning' | 'error') => {
+    setToast({ message, tone });
+  }, []);
+
+  // Hydrate theme (default Light) and load saved recent documents from IndexedDB on initial mount
+  useEffect(() => {
+    hydrateTheme();
+    void hydrateRecentProjects();
+  }, [hydrateTheme, hydrateRecentProjects]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  // Ctrl+S / Cmd+S quick save shortcut
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        if (useProjectStore.getState().activeProjectId) {
+          void useProjectStore.getState().saveActiveProject().then((saved) => {
+            if (saved) {
+              showToast(`บันทึกเอกสาร "${saved.name}" เรียบร้อยแล้ว`, 'info');
+            }
+          });
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [showToast]);
+
+  // Debounced auto-save to IndexedDB whenever document contents change
+  const lastAutoSaveKeyRef = useRef<string>('');
+  useEffect(() => {
+    if (!activeProjectId || activeView !== 'editor') return;
+
+    const fingerprint = JSON.stringify({
+      id: activeProjectId,
+      p: paper,
+      m: autoMark,
+      d: dieCutOffsetMm,
+      pg: pages.map((pg) => pg.id),
+      l: layers.map((l) => [l.id, l.name, l.visible, l.locked, l.printable ?? true, l.chokeMm]),
+      a: artworkItems.map((a) => [a.id, a.pageId, a.xMm, a.yMm, a.widthMm, a.heightMm, a.rotationDeg, a.dataUrl.length]),
+      v: vectorItems.map((v) => [v.id, v.pageId, v.xMm, v.yMm, v.scaleX, v.scaleY, v.rotationDeg]),
+      s: shapeItems.map((s) => [s.id, s.pageId, s.xMm, s.yMm, s.widthMm, s.heightMm, s.fill, s.stroke]),
+      t: textItems.map((t) => [t.id, t.pageId, t.xMm, t.yMm, t.text, t.fontSizePt, t.fill]),
+    });
+
+    if (lastAutoSaveKeyRef.current === fingerprint) return;
+    const timer = window.setTimeout(() => {
+      lastAutoSaveKeyRef.current = fingerprint;
+      void useProjectStore.getState().saveActiveProject();
+    }, 1500);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    activeProjectId,
+    activeView,
+    paper,
+    autoMark,
+    dieCutOffsetMm,
+    pages,
+    layers,
+    artworkItems,
+    vectorItems,
+    shapeItems,
+    textItems,
+  ]);
+
+  const selectedArtwork = useMemo(
+    () => artworkItems.find((item) => item.id === selectedItemId) ?? null,
+    [artworkItems, selectedItemId]
+  );
+
+  const selectedDieCutPath = useMemo(() => {
+    if (!selectedArtwork) return undefined;
+    return vectorItems.find(
+      (item) => item.sourceArtworkId === selectedArtwork.id && item.layerId === 'die_cut'
+    )?.svgPathData;
+  }, [selectedArtwork, vectorItems]);
+
+  const getSelectedArtwork = useCallback(() => {
+    const state = useCanvasStore.getState();
+    return state.artworkItems.find((item) => item.id === state.selectedItemId) ?? null;
+  }, []);
+
+  const handleUploadFiles = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+
+    const maxW = Math.max(50, paper.widthMm - 40);
+    const maxH = Math.max(50, paper.heightMm - 40);
+
+    for (const file of Array.from(files)) {
+      try {
+        const meta = await loadArtworkFile(file, maxW, maxH);
+        const created = addArtworkItem({
+          name: meta.name,
+          layerId: 'print_artwork',
+          dataUrl: meta.dataUrl,
+          naturalWidthPx: meta.naturalWidthPx,
+          naturalHeightPx: meta.naturalHeightPx,
+          xMm: (paper.widthMm - meta.widthMm) / 2,
+          yMm: (paper.heightMm - meta.heightMm) / 2,
+          widthMm: meta.widthMm,
+          heightMm: meta.heightMm,
+        });
+        useProjectStore.getState().markActiveDirty();
+        showToast(
+          `เพิ่ม "${created.name}" (${created.widthMm} × ${created.heightMm} มม.) ในเลเยอร์ print_artwork`,
+          'info'
+        );
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : 'ไม่สามารถอัปโหลดรูปภาพได้',
+          'error'
+        );
+      }
+    }
+  };
+
+  const handleRemoveBg = async () => {
+    const artwork = getSelectedArtwork();
+    if (!artwork) {
+      showToast('กรุณาเลือกรูปภาพบนกระดานก่อนลบพื้นหลัง', 'error');
+      return;
+    }
+
+    setProcessingAction('remove-bg');
+    try {
+      const result = await removeBackgroundApi(artwork);
+      useCanvasStore.getState().replaceArtworkImage(artwork.id, {
+        dataUrl: result.data_url,
+        naturalWidthPx: result.width_px,
+        naturalHeightPx: result.height_px,
+        hasTransparentBg: true,
+      });
+      useProjectStore.getState().markActiveDirty();
+      const engineLabel =
+        result.engine === 'rembg' ? 'rembg (ONNX)' : 'OpenCV offline fallback';
+      showToast(`ลบพื้นหลังสำเร็จด้วย ${engineLabel}`, 'info');
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'เชื่อมต่อ API ลบพื้นหลังไม่สำเร็จ',
+        'error'
+      );
+    } finally {
+      setProcessingAction(null);
+    }
+  };
+
+  const handleAutoTrace = async () => {
+    const artwork = getSelectedArtwork();
+    if (!artwork) {
+      showToast('กรุณาเลือกรูปภาพบนกระดานก่อนสั่ง Auto Die-Cut', 'error');
+      return;
+    }
+
+    const offsetMm = useCanvasStore.getState().dieCutOffsetMm;
+    const whiteInkLayer = useLayerStore
+      .getState()
+      .layers.find((layer) => layer.id === 'white_ink_mask');
+    const chokeMm = whiteInkLayer?.chokeMm ?? -0.2;
+
+    setProcessingAction('auto-trace');
+    try {
+      const result = await autoTraceApi(artwork, { offsetMm, chokeMm });
+      useCanvasStore.getState().applyAutoTraceResult(artwork.id, {
+        dieCutSvgPathMm: result.die_cut_svg_path_mm,
+        whiteInkSvgPathMm: result.white_ink_svg_path_mm,
+        offsetMm: result.offset_mm,
+        chokeMm: result.choke_mm,
+      });
+      useProjectStore.getState().markActiveDirty();
+      showToast(
+        `สร้างเส้น Auto Die-Cut (+${result.offset_mm} mm) และ white_ink_mask (${result.choke_mm} mm) สำเร็จ`,
+        'info'
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'เชื่อมต่อ API Auto Die-Cut ไม่สำเร็จ',
+        'error'
+      );
+    } finally {
+      setProcessingAction(null);
+    }
+  };
+
+  const handleOpenBgRefine = () => {
+    const artwork = getSelectedArtwork();
+    if (!artwork) {
+      showToast('กรุณาเลือกรูปภาพบนกระดานก่อนแก้ไขพื้นหลัง', 'error');
+      return;
+    }
+    setIsBgRefineModalOpen(true);
+  };
+
+  const handleApplyBgRefine = (result: {
+    dataUrl: string;
+    naturalWidthPx: number;
+    naturalHeightPx: number;
+    hasTransparentBg: boolean;
+  }) => {
+    const artwork = getSelectedArtwork();
+    if (!artwork) return;
+    useCanvasStore.getState().replaceArtworkImage(artwork.id, {
+      dataUrl: result.dataUrl,
+      naturalWidthPx: result.naturalWidthPx,
+      naturalHeightPx: result.naturalHeightPx,
+      hasTransparentBg: result.hasTransparentBg,
+    });
+    useProjectStore.getState().markActiveDirty();
+    setIsBgRefineModalOpen(false);
+    showToast('บันทึกการแก้ไขพื้นหลัง (เพิ่ม/ลดด้วยแปรง) เรียบร้อยแล้ว', 'info');
+  };
+
+  const handleOpenTrace = () => {
+    const artwork = getSelectedArtwork();
+    if (!artwork) {
+      showToast('กรุณาเลือกรูปภาพบนกระดานก่อนสั่ง Trace', 'error');
+      return;
+    }
+    setIsTraceModalOpen(true);
+  };
+
+  const handleConfirmTrace = async (
+    options: TraceRequestOptions,
+    precomputedResult?: QuickTraceApiResponse
+  ) => {
+    const artwork = getSelectedArtwork();
+    if (!artwork) {
+      showToast('กรุณาเลือกรูปภาพบนกระดานก่อนสั่ง Trace', 'error');
+      return;
+    }
+
+    setProcessingAction('quick-trace');
+    try {
+      const result =
+        precomputedResult ??
+        (await quickTraceApi(artwork, {
+          colormode: options.colormode,
+          filterSpeckle: options.filterSpeckle,
+          traceMode: options.traceMode,
+          curveMode: options.curveMode,
+          quality: options.traceMode === 'high_quality' ? options.quality : undefined,
+          sharpness: options.traceMode === 'high_quality' ? options.sharpness : undefined,
+          removeBackground: options.removeBackground,
+          maxColors: options.maxColors,
+        }));
+      useCanvasStore.getState().replaceArtworkImage(artwork.id, {
+        dataUrl: result.svg_data_url,
+        naturalWidthPx: result.width_px,
+        naturalHeightPx: result.height_px,
+        isVectorized: true,
+      });
+      useProjectStore.getState().markActiveDirty();
+      setIsTraceModalOpen(false);
+      const modeText =
+        options.traceMode === 'high_quality'
+          ? `Trace คุณภาพสูง (คุณภาพ ${options.quality}% · ความคม ${options.sharpness}%)`
+          : 'Quick Trace';
+      const pathText =
+        typeof result.path_count === 'number' && result.path_count > 0
+          ? ` · ${result.path_count} path`
+          : '';
+      showToast(
+        `แปลงภาพเป็น Vector SVG ด้วย ${modeText} สำเร็จ (${result.width_mm} × ${result.height_mm} mm${pathText})`,
+        'info'
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'เชื่อมต่อ API Trace ไม่สำเร็จ',
+        'error'
+      );
+    } finally {
+      setProcessingAction(null);
+    }
+  };
+
+  const handleOpenDuplicate = () => {
+    const artwork = getSelectedArtwork();
+    if (!artwork) {
+      showToast('กรุณาเลือกรูปภาพบนกระดานก่อนสั่งปั๊มซ้ำ', 'error');
+      return;
+    }
+    setIsDuplicateModalOpen(true);
+  };
+
+  const handleConfirmDuplicate = async (options: DuplicateModalSubmitOptions) => {
+    const artwork = getSelectedArtwork();
+    if (!artwork) return;
+
+    const dieCutPath = useCanvasStore
+      .getState()
+      .vectorItems.find(
+        (item) => item.sourceArtworkId === artwork.id && item.layerId === 'die_cut'
+      )?.svgPathData;
+
+    setIsDuplicating(true);
+    try {
+      const result = await duplicateLayoutApi({
+        item_width_mm: artwork.widthMm,
+        item_height_mm: artwork.heightMm,
+        count: options.count,
+        spacing_mm: options.spacingMm,
+        paper_width_mm: paper.widthMm,
+        paper_height_mm: paper.heightMm,
+        mark_enabled: autoMark.enabled,
+        mark_diameter_mm: autoMark.diameterMm,
+        mark_inset_mm: autoMark.insetMm,
+        mode: options.mode,
+        allow_rotation: options.allowRotation,
+        auto_fill: options.autoFill,
+        die_cut_svg_path_mm: dieCutPath,
+      });
+
+      useCanvasStore.getState().applyDuplicatePlacements(artwork.id, result);
+      useProjectStore.getState().markActiveDirty();
+      setIsDuplicateModalOpen(false);
+
+      const modeLabel = result.mode === 'nest' ? 'Smart Nesting' : 'Grid Packing';
+      if (result.overflow_count > 0) {
+        showToast(
+          `ล้นกระดาษ ${result.overflow_count} ชิ้น! (${modeLabel} วางได้ ${result.placed_count}/${result.requested_count} ชิ้น, พื้นที่ใช้จริง ${result.sheet_utilization_pct}%)`,
+          'warning'
+        );
+      } else {
+        showToast(
+          `จัดเรียงสำเร็จด้วย ${modeLabel}: ${result.placed_count} ชิ้น (พื้นที่ใช้จริง ${result.sheet_utilization_pct}%)`,
+          'info'
+        );
+      }
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'เชื่อมต่อ API จัดเรียงชิ้นงานไม่สำเร็จ',
+        'error'
+      );
+    } finally {
+      setIsDuplicating(false);
+    }
+  };
+
+  const handleBooleanShapes = useCallback(
+    async (op: BooleanShapeOp) => {
+      const store = useCanvasStore.getState();
+      const selectedSet = new Set(store.selectedItemIds);
+      // Preserve back-to-front stacking order from shapeItems (0 = backmost, last = frontmost)
+      const targetShapes = store.shapeItems.filter(
+        (s) => selectedSet.has(s.id) && isClosedBooleanShape(s)
+      );
+
+      if (targetShapes.length < 2) {
+        showToast('กรุณาเลือกรูปทรงปิดอย่างน้อย 2 ชิ้นขึ้นไปเพื่อใช้คำสั่ง Shaping', 'error');
+        return;
+      }
+
+      const serialized = targetShapes
+        .map((s) => ({
+          id: s.id,
+          svg_path_mm: shapeItemToWorldSvgPathMm(s),
+        }))
+        .filter((entry) => entry.svg_path_mm.trim().length > 0);
+
+      if (serialized.length < 2) {
+        showToast('ไม่สามารถแปลงพิกัดรูปทรงที่เลือกได้ กรุณาลองใหม่', 'error');
+        return;
+      }
+
+      setShapingOp(op);
+      try {
+        const result = await booleanShapesApi({
+          operation: op,
+          shapes: serialized,
+        });
+        const created = useCanvasStore.getState().applyBooleanShapeResult(result);
+        useProjectStore.getState().markActiveDirty();
+        const opMeta = SHAPING_OPERATIONS.find((item) => item.op === op);
+        const label = opMeta ? opMeta.label : op;
+        showToast(
+          created.length > 0
+            ? `${label} สำเร็จ (${created.length} รูปทรงใหม่ — กด Ctrl+Z เพื่อย้อนกลับได้)`
+            : `${label} เรียบร้อยแล้ว`,
+          'info'
+        );
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : 'ไม่สามารถรวมหรือตัดรูปทรงได้',
+          'error'
+        );
+      } finally {
+        setShapingOp(null);
+      }
+    },
+    [showToast]
+  );
+
+  const handleConfirmSheetModal = async (options: NewSheetSubmitOptions) => {
+    const currentMode = sheetModalMode;
+    setSheetModalMode(null);
+
+    if (currentMode === 'create') {
+      const created = await createAndOpenProject({
+        name: options.name,
+        preset: options.preset,
+        widthMm: options.widthMm,
+        heightMm: options.heightMm,
+        displayUnit: options.displayUnit,
+        resolutionDpi: options.resolutionDpi,
+        colorMode: options.colorMode,
+        autoMarkEnabled: true,
+        pageCount: options.pageCount,
+      });
+      setFitSignal((count) => count + 1);
+      showToast(
+        `สร้างเอกสาร "${created.name}" (${options.preset} ${options.widthMm} × ${options.heightMm} mm · ${options.pageCount} หน้า) เรียบร้อยแล้ว`,
+        'info'
+      );
+      return;
+    }
+
+    useCanvasStore.getState().createNewSheet({
+      preset: options.preset,
+      widthMm: options.widthMm,
+      heightMm: options.heightMm,
+      displayUnit: options.displayUnit,
+      resolutionDpi: options.resolutionDpi,
+      colorMode: options.colorMode,
+      pageCount: options.pageCount,
+      clearItems: options.clearItems,
+    });
+    useProjectStore.getState().markActiveDirty();
+    setFitSignal((count) => count + 1);
+    showToast(
+      `ตั้งค่าหน้ากระดาษ ${options.preset} (${options.widthMm} × ${options.heightMm} mm · ${options.pageCount} หน้า)`,
+      'info'
+    );
+  };
+
+  const handleCreateFromTemplate = async (options: CreateProjectOptions) => {
+    const created = await createAndOpenProject(options);
+    setFitSignal((count) => count + 1);
+    showToast(
+      `เปิดเทมเพลต "${created.name}" (${options.preset} · ${options.widthMm} × ${options.heightMm} mm) พร้อมใช้งาน`,
+      'info'
+    );
+  };
+
+  const handleImportProjectFile = async (file: File) => {
+    try {
+      const text = await file.text();
+      const imported = await importProjectFromJson(text);
+      setFitSignal((count) => count + 1);
+      showToast(`เปิดไฟล์โปรเจกต์ "${imported.name}" เรียบร้อยแล้ว`, 'info');
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'ไม่สามารถเปิดไฟล์โปรเจกต์ได้',
+        'error'
+      );
+    }
+  };
+
+  const handleManualSave = async () => {
+    const saved = await saveActiveProject();
+    if (saved) {
+      showToast(`บันทึกเอกสาร "${saved.name}" เรียบร้อยแล้ว`, 'info');
+    }
+  };
+
+  const handleSaveProjectFile = () => {
+    const exported = exportActiveProjectJson();
+    if (!exported) return;
+    const blob = new Blob([exported.jsonText], { type: 'application/json' });
+    triggerBlobDownload(blob, exported.filename);
+    showToast(`ดาวน์โหลด "${exported.filename}" เรียบร้อยแล้ว`, 'info');
+  };
+
+  const handleConfirmExport = async (options: { filename: string; format: ExportFormat }) => {
+    setIsExporting(true);
+    try {
+      const payload = buildPrepressExportPayload({
+        filename: options.filename,
+        format: options.format,
+        paper,
+        autoMark,
+        layers,
+        artworkItems,
+        vectorItems,
+        shapeItems,
+        textItems,
+      });
+      const { blob, filename } = await exportPrepressApi(payload);
+      triggerBlobDownload(blob, filename);
+      setIsExportModalOpen(false);
+      showToast(`ส่งออกไฟล์ "${filename}" เรียบร้อยแล้ว`, 'info');
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'ส่งออกไฟล์ Prepress ไม่สำเร็จ',
+        'error'
+      );
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const handleExportSpec = async (format: SpecExportFormat) => {
+    const spec = useSpecStore.getState();
+    const whiteInkLayer = layers.find((layer) => layer.id === 'white_ink_mask');
+
+    setSpecExportingFormat(format);
+    try {
+      const { blob, filename } = await exportProductionSpecApi({
+        job_name: spec.jobName,
+        customer_name: spec.customerName,
+        product_type: spec.productType,
+        material: spec.material,
+        material_thickness_mm: spec.materialThicknessMm,
+        quantity: spec.quantity,
+        finish_type: spec.finishType,
+        white_ink_enabled: Boolean(whiteInkLayer?.visible),
+        white_ink_choke_mm: whiteInkLayer?.chokeMm ?? -0.2,
+        die_cut_offset_mm: dieCutOffsetMm,
+        notes: spec.notes,
+        paper: {
+          preset: paper.preset,
+          width_mm: paper.widthMm,
+          height_mm: paper.heightMm,
+        },
+        auto_mark: {
+          enabled: autoMark.enabled,
+          diameter_mm: autoMark.diameterMm,
+          inset_mm: autoMark.insetMm,
+          color: autoMark.color,
+        },
+        items_per_sheet: Math.max(1, artworkItems.length),
+        active_layers: layers.filter((l) => l.visible).map((l) => l.id),
+        format,
+      });
+      triggerBlobDownload(blob, filename);
+      showToast(`ส่งออกใบสั่งผลิต "${filename}" สำเร็จ`, 'info');
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'ส่งออกใบสั่งผลิตไม่สำเร็จ',
+        'error'
+      );
+    } finally {
+      setSpecExportingFormat(null);
+    }
+  };
+
+  return (
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+      <TopToolbar
+        isEditorActive={isEditorActive}
+        onUploadFiles={handleUploadFiles}
+        onOpenExport={() => setIsExportModalOpen(true)}
+        onOpenSpec={() => setIsSpecModalOpen(true)}
+      />
+
+      <DocumentTabBar
+        onOpenNewDocument={() => setSheetModalMode('create')}
+        onSaveProject={() => void handleManualSave()}
+        onSaveProjectFile={handleSaveProjectFile}
+      />
+
+      <main className="relative flex min-h-0 flex-1 overflow-hidden">
+        {activeView === 'welcome' ? (
+          <WelcomeScreen
+            onOpenNewDocument={() => setSheetModalMode('create')}
+            onCreateFromTemplate={(opts) => void handleCreateFromTemplate(opts)}
+            onImportProjectFile={(file) => void handleImportProjectFile(file)}
+            onNotify={showToast}
+          />
+        ) : (
+          <>
+            <LeftToolbox />
+
+            <section className="relative min-w-0 flex-1">
+              <ArtboardCanvas
+                fitSignal={fitSignal}
+                onStatusToast={showToast}
+                onBooleanShapes={(op) => void handleBooleanShapes(op)}
+                shapingOp={shapingOp}
+              />
+
+              {/* Persistent Overflow Warning Badge */}
+              {lastDuplicateSummary && lastDuplicateSummary.overflowCount > 0 && (
+                <div
+                  role="alert"
+                  className="absolute left-10 top-10 z-30 flex items-center gap-2 rounded-md border border-amber-400 bg-amber-50/95 px-3 py-1.5 text-xs font-medium text-amber-900 shadow-lg dark:border-amber-500/60 dark:bg-amber-950/95 dark:text-amber-100"
+                >
+                  <AlertTriangle className="h-4 w-4 shrink-0 text-amber-500" />
+                  <span>
+                    ล้นกระดาษ {lastDuplicateSummary.overflowCount} ชิ้น (วางได้{' '}
+                    {lastDuplicateSummary.placedCount}/{lastDuplicateSummary.requestedCount} ชิ้น ·{' '}
+                    {lastDuplicateSummary.mode === 'nest' ? 'Nest' : 'Grid'})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={clearDuplicateSummary}
+                    aria-label="ซ่อนคำเตือนล้นกระดาษ"
+                    className="ml-1 rounded p-0.5 text-amber-700 hover:bg-amber-200 dark:text-amber-300 dark:hover:bg-amber-900"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
+            </section>
+
+            <RightDockPanel
+              onOpenNewSheet={() => setSheetModalMode('resize')}
+              onRemoveBg={handleRemoveBg}
+              onOpenBgRefine={handleOpenBgRefine}
+              onAutoTrace={handleAutoTrace}
+              onOpenTrace={handleOpenTrace}
+              onOpenDuplicate={handleOpenDuplicate}
+              onBooleanShapes={(op) => void handleBooleanShapes(op)}
+              shapingOp={shapingOp}
+              processingAction={processingAction}
+              onNotifyColor={(msg) => showToast(msg, 'info')}
+            />
+          </>
+        )}
+
+        {toast && (
+          <div
+            role="status"
+            className={`absolute right-4 top-4 z-40 max-w-md rounded-md border px-3 py-2 text-xs shadow-lg ${
+              toast.tone === 'error'
+                ? 'border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-500/40 dark:bg-rose-950/90 dark:text-rose-100'
+                : toast.tone === 'warning'
+                  ? 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-500/50 dark:bg-amber-950/95 dark:text-amber-100'
+                  : 'border-sky-300 bg-white/95 text-sky-900 dark:border-sky-500/40 dark:bg-slate-900/95 dark:text-sky-100'
+            }`}
+          >
+            {toast.message}
+          </div>
+        )}
+      </main>
+
+      {selectedArtwork && (
+        <DuplicateModal
+          key={`${selectedArtwork.id}_${selectedDieCutPath ? 'die' : 'rect'}`}
+          open={isDuplicateModalOpen}
+          onClose={() => setIsDuplicateModalOpen(false)}
+          artwork={selectedArtwork}
+          paper={paper}
+          autoMark={autoMark}
+          hasDieCutPath={Boolean(selectedDieCutPath)}
+          isSubmitting={isDuplicating}
+          onConfirm={handleConfirmDuplicate}
+        />
+      )}
+
+      {selectedArtwork && (
+        <BgRefineModal
+          key={`bg_refine_${selectedArtwork.id}_${isBgRefineModalOpen}`}
+          open={isBgRefineModalOpen}
+          artwork={selectedArtwork}
+          onClose={() => setIsBgRefineModalOpen(false)}
+          onApply={handleApplyBgRefine}
+          onNotify={(msg, tone) => showToast(msg, tone)}
+        />
+      )}
+
+      {selectedArtwork && (
+        <TraceModal
+          key={`trace_${selectedArtwork.id}_${isTraceModalOpen}`}
+          open={isTraceModalOpen}
+          artwork={selectedArtwork}
+          isSubmitting={processingAction === 'quick-trace'}
+          onClose={() => setIsTraceModalOpen(false)}
+          onConfirm={(opts, precomputed) => void handleConfirmTrace(opts, precomputed)}
+        />
+      )}
+
+      <NewSheetModal
+        key={`${sheetModalMode ?? 'closed'}_${paper.preset}_${paper.widthMm}x${paper.heightMm}_${pages.length}`}
+        open={sheetModalMode !== null}
+        mode={sheetModalMode ?? 'create'}
+        initialName={
+          sheetModalMode === 'create' ? generateNextUntitledName() : paper.preset
+        }
+        initialPageCount={sheetModalMode === 'resize' ? pages.length : 1}
+        onClose={() => setSheetModalMode(null)}
+        currentPaper={paper}
+        onConfirm={(opts) => void handleConfirmSheetModal(opts)}
+      />
+
+      <ExportModal
+        key={`export_${isExportModalOpen}_${paper.preset}`}
+        open={isExportModalOpen}
+        onClose={() => setIsExportModalOpen(false)}
+        paper={paper}
+        autoMark={autoMark}
+        layers={layers}
+        artworkItems={artworkItems}
+        vectorItems={vectorItems}
+        shapeItems={shapeItems}
+        textItems={textItems}
+        isExporting={isExporting}
+        onConfirm={handleConfirmExport}
+      />
+
+      <SpecForm
+        open={isSpecModalOpen}
+        onClose={() => setIsSpecModalOpen(false)}
+        paper={paper}
+        itemsPerSheet={Math.max(1, artworkItems.length)}
+        exportingFormat={specExportingFormat}
+        onExportSpec={handleExportSpec}
+      />
+    </div>
+  );
+}
