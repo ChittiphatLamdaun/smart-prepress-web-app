@@ -130,14 +130,18 @@ class DesktopBridge:
             return {"saved": False, "error": "Desktop window is not attached."}
 
         ext = Path(filename).suffix.lower()
+        lower_name = filename.lower()
         file_types_map = {
             ".pdf": ("PDF Files (*.pdf)",),
             ".ai": ("Adobe Illustrator Files (*.ai)",),
             ".dxf": ("AutoCAD DXF Files (*.dxf)",),
             ".svg": ("SVG Vector Files (*.svg)",),
-            ".json": ("Prepress Project (*.json)",),
+            ".json": ("Smart Prepress Project (*.prepress.json;*.json)",),
         }
-        file_types = file_types_map.get(ext, ("All Files (*.*)",)) + ("All Files (*.*)",)
+        if lower_name.endswith(".prepress.json"):
+            file_types = ("Smart Prepress Project (*.prepress.json;*.json)", "All Files (*.*)")
+        else:
+            file_types = file_types_map.get(ext, ("All Files (*.*)",)) + ("All Files (*.*)",)
 
         try:
             result = self._window.create_file_dialog(
@@ -152,6 +156,52 @@ class DesktopBridge:
             raw = base64.b64decode(base64_data)
             Path(target).write_bytes(raw)
             return {"saved": True, "path": target}
+        except Exception as exc:
+            return {"saved": False, "error": str(exc)}
+
+    def open_project_dialog(self) -> dict:
+        """Open a native file dialog to load a .prepress.json / .json project file."""
+        import webview
+
+        if self._window is None:
+            return {"opened": False, "error": "Desktop window is not attached."}
+
+        try:
+            result = self._window.create_file_dialog(
+                webview.FileDialog.OPEN,
+                allow_multiple=False,
+                file_types=(
+                    "Smart Prepress Project (*.prepress.json;*.json)",
+                    "All Files (*.*)",
+                ),
+            )
+            if not result:
+                return {"opened": False, "cancelled": True}
+
+            target = result[0] if isinstance(result, (list, tuple)) else str(result)
+            target_path = Path(target)
+            content = target_path.read_text(encoding="utf-8")
+            return {
+                "opened": True,
+                "path": str(target_path),
+                "name": target_path.name,
+                "content": content,
+            }
+        except Exception as exc:
+            return {"opened": False, "error": str(exc)}
+
+    def write_text_file(self, path: str, content: str) -> dict:
+        """Write UTF-8 text directly to a bound .json / .prepress.json project file."""
+        try:
+            target = Path(path.strip())
+            if not target.name.lower().endswith(".json"):
+                return {
+                    "saved": False,
+                    "error": "อนุญาตให้บันทึกทับได้เฉพาะไฟล์ .json / .prepress.json เท่านั้น",
+                }
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+            return {"saved": True, "path": str(target)}
         except Exception as exc:
             return {"saved": False, "error": str(exc)}
 

@@ -128,11 +128,11 @@ export function DocumentTabBar({
           <button
             type="button"
             onClick={onSaveProjectFile}
-            title="ดาวน์โหลดไฟล์โปรเจกต์ (.prepress.json)"
+            title="บันทึกเป็นไฟล์โปรเจกต์ใหม่... (Ctrl+Shift+S)"
             className="inline-flex h-6 items-center gap-1 rounded border border-slate-300 bg-white px-2 text-[10px] font-medium text-slate-600 transition-colors hover:border-slate-400 hover:text-slate-900 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-slate-600 dark:hover:text-white"
           >
             <FileDown className="h-3 w-3" />
-            <span className="hidden lg:inline">.prepress.json</span>
+            <span className="hidden lg:inline">Save As</span>
           </button>
         </div>
       )}
