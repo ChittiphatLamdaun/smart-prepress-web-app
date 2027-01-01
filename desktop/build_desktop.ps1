@@ -3,6 +3,10 @@
 #   1) desktop\dist\SmartPrepress-Portable-Windows.zip
 #   2) desktop\dist\SmartPrepress-Setup.exe (GUI Setup Wizard + Desktop shortcut icon)
 
+param(
+    [string]$AppVersion = ""
+)
+
 $ErrorActionPreference = "Stop"
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
@@ -21,6 +25,12 @@ if (-not (Test-Path $PyInstallerExe)) {
 }
 
 New-Item -ItemType Directory -Force -Path $BuildDir, $DistDir, $AssetsDir | Out-Null
+
+if ($AppVersion -and $AppVersion.Trim().Length -gt 0) {
+    Write-Host "[0/5] Syncing application version to $AppVersion..." -ForegroundColor Cyan
+    & $PythonExe (Join-Path $DesktopDir "sync_version.py") --apply $AppVersion
+    if ($LASTEXITCODE -ne 0) { throw "Version sync failed for $AppVersion" }
+}
 
 Write-Host "[1/5] Generating Smart Prepress Windows icon (.ico)..." -ForegroundColor Cyan
 & $PythonExe (Join-Path $DesktopDir "generate_icon.py")

@@ -133,6 +133,18 @@ export function PrepressWorkspace() {
     try {
       const info = await checkAppUpdateApi();
       setUpdateInfo(info);
+      if (!openModal && info.update_available && info.latest_version) {
+        const storageKey = 'sp_prompted_update_version';
+        const lastPrompted =
+          typeof window !== 'undefined' ? window.sessionStorage.getItem(storageKey) : null;
+        if (lastPrompted !== info.latest_version) {
+          if (typeof window !== 'undefined') {
+            window.sessionStorage.setItem(storageKey, info.latest_version);
+          }
+          showToast(`พบเวอร์ชันใหม่ v${info.latest_version} พร้อมให้อัปเดตแล้ว`, 'info');
+          setIsUpdateModalOpen(true);
+        }
+      }
     } catch {
       if (openModal) {
         setUpdateInfo({
@@ -149,7 +161,7 @@ export function PrepressWorkspace() {
     } finally {
       setIsCheckingUpdate(false);
     }
-  }, [appVersion]);
+  }, [appVersion, showToast]);
 
   const handleInstallUpdate = useCallback(async () => {
     if (!updateInfo) return;
