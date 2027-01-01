@@ -314,3 +314,119 @@ class TestPhase2ImageApiEndpoints:
         )
         assert response.status_code == 200
         assert response.json()["data_url"].startswith("data:image/png;base64,")
+
+    def test_auto_trace_keychain_mode_ear_and_inside_hole(self) -> None:
+        png_bytes = _make_transparent_square_png(size=200, start=50, end=150)
+
+        # 1) Ear lug style with default 3.0 mm hole at top_center
+        ear_resp = client.post(
+            "/api/v1/image/auto-trace",
+            files={"file": ("keychain.png", png_bytes, "image/png")},
+            data={
+                "offset_mm": "2.0",
+                "choke_mm": "-0.2",
+                "target_width_mm": "50.0",
+                "target_height_mm": "50.0",
+                "die_cut_mode": "keychain",
+                "hole_diameter_mm": "3.0",
+                "hole_ear_border_mm": "2.5",
+                "hole_style": "ear",
+                "hole_position": "top_center",
+            },
+        )
+        assert ear_resp.status_code == 200
+        ear = ear_resp.json()
+        assert ear["die_cut_mode"] == "keychain"
+        assert ear["hole_center_mm"] is not None
+        assert ear["hole_center_mm"]["x_mm"] == pytest.approx(25.0, abs=1.0)
+        # Expect outer silhouette + 1 interior hole circle = 2 subpaths ('M ')
+        assert ear["die_cut_svg_path_mm"].count("M ") == 2
+        assert ear["standee_base"] is None
+
+        # 2) Inside hole at custom coordinates
+        inside_resp = client.post(
+            "/api/v1/image/auto-trace",
+            files={"file": ("keychain.png", png_bytes, "image/png")},
+            data={
+                "offset_mm": "2.0",
+                "target_width_mm": "50.0",
+                "target_height_mm": "50.0",
+                "die_cut_mode": "keychain",
+                "hole_diameter_mm": "4.0",
+                "hole_style": "inside",
+                "hole_position": "custom",
+                "hole_x_mm": "20.0",
+                "hole_y_mm": "22.0",
+            },
+        )
+        assert inside_resp.status_code == 200
+        inside = inside_resp.json()
+        assert inside["hole_center_mm"] == {"x_mm": 20.0, "y_mm": 22.0}
+        assert inside["die_cut_svg_path_mm"].count("M ") == 2
+
+    def test_auto_trace_standee_mode_1_and_2_tabs_with_matching_base(self) -> None:
+        png_bytes = _make_transparent_square_png(size=200, start=40, end=160)
+
+        # 1 tab + oval base
+        r1 = client.post(
+            "/api/v1/image/auto-trace",
+            files={"file": ("standee.png", png_bytes, "image/png")},
+            data={
+                "offset_mm": "2.0",
+                "target_width_mm": "60.0",
+                "target_height_mm": "80.0",
+                "die_cut_mode": "standee",
+                "standee_tab_count": "1",
+                "standee_tab_width_mm": "18.0",
+                "standee_tab_height_mm": "3.2",
+                "standee_material_thickness_mm": "3.0",
+                "standee_slot_tolerance_mm": "-0.1",
+                "standee_tab_offset_x_mm": "4.0",
+                "standee_base_shape": "oval",
+            },
+        )
+        assert r1.status_code == 200
+        d1 = r1.json()
+        assert d1["die_cut_mode"] == "standee"
+        base1 = d1["standee_base"]
+        assert base1 is not None
+        assert base1["tab_count"] == 1
+        assert base1["base_shape"] == "oval"
+        assert base1["slot_width_mm"] == pytest.approx(17.9, abs=0.01)
+        assert base1["slot_height_mm"] == pytest.approx(2.9, abs=0.01)
+        # Base has outer oval + 1 slot cutout = 2 subpaths
+        assert base1["svg_path_local_mm"].count("M ") == 2
+        # Tab extends below standard artwork bottom (64mm + 2mm offset + 3.2mm tab)
+        assert d1["die_cut_bounds_mm"]["max_y_mm"] >= 69.0
+        assert d1["standee_tab_centers_x_mm"][0] == pytest.approx(34.0, abs=0.5)
+
+        # 2 tabs + circle / rounded_rect bases
+        for shape in ("circle", "rounded_rect"):
+            r2 = client.post(
+                "/api/v1/image/auto-trace",
+                files={"file": ("standee2.png", png_bytes, "image/png")},
+                data={
+                    "offset_mm": "2.0",
+                    "target_width_mm": "80.0",
+                    "target_height_mm": "100.0",
+                    "die_cut_mode": "standee",
+                    "standee_tab_count": "2",
+                    "standee_tab_width_mm": "12.0",
+                    "standee_tab_height_mm": "3.2",
+                    "standee_material_thickness_mm": "3.0",
+                    "standee_slot_tolerance_mm": "-0.1",
+                    "standee_tab_spacing_mm": "14.0",
+                    "standee_base_shape": shape,
+                },
+            )
+            assert r2.status_code == 200
+            d2 = r2.json()
+            base2 = d2["standee_base"]
+            assert base2 is not None
+            assert base2["tab_count"] == 2
+            assert base2["base_shape"] == shape
+            # Base has outer shape + 2 slot cutouts = 3 subpaths
+            assert base2["svg_path_local_mm"].count("M ") == 3
+            assert len(d2["standee_tab_centers_x_mm"]) == 2
+            if shape == "circle":
+                assert base2["width_mm"] == pytest.approx(base2["height_mm"], abs=0.05)

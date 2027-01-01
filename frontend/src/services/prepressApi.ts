@@ -2,9 +2,12 @@ import type {
   ArtworkItem,
   AutoMarkConfig,
   AutoTraceApiResponse,
+  DieCutMode,
   DuplicateLayoutApiResponse,
   DuplicateLayoutPayload,
   ExportFormat,
+  KeychainHolePosition,
+  KeychainHoleStyle,
   LayerMetadata,
   PaperConfig,
   PrepressExportPayload,
@@ -14,6 +17,7 @@ import type {
   ShapeBooleanApiResponse,
   ShapeBooleanPayload,
   ShapeItem,
+  StandeeBaseShape,
   TextItem,
   VectorPathItem,
 } from '@/types/prepress';
@@ -104,9 +108,31 @@ export async function removeBackgroundApi(item: ArtworkItem): Promise<RemoveBgAp
   return (await response.json()) as RemoveBgApiResponse;
 }
 
+export interface AutoTraceParams {
+  offsetMm: number;
+  chokeMm: number;
+  dieCutMode?: DieCutMode;
+  holeDiameterMm?: number;
+  holeEarBorderMm?: number;
+  holeStyle?: KeychainHoleStyle;
+  holePosition?: KeychainHolePosition;
+  holeXMm?: number | null;
+  holeYMm?: number | null;
+  standeeTabCount?: 1 | 2;
+  standeeTabWidthMm?: number;
+  standeeTabHeightMm?: number;
+  standeeMaterialThicknessMm?: number;
+  standeeSlotToleranceMm?: number;
+  standeeTabOffsetXMm?: number;
+  standeeTabSpacingMm?: number;
+  standeeBaseShape?: StandeeBaseShape;
+  standeeBaseWidthMm?: number | null;
+  standeeBaseHeightMm?: number | null;
+}
+
 export async function autoTraceApi(
   item: ArtworkItem,
-  params: { offsetMm: number; chokeMm: number }
+  params: AutoTraceParams
 ): Promise<AutoTraceApiResponse> {
   const blob = dataUrlToBlob(getRasterSourceDataUrl(item));
   const formData = new FormData();
@@ -115,6 +141,57 @@ export async function autoTraceApi(
   formData.append('choke_mm', String(params.chokeMm));
   formData.append('target_width_mm', String(item.widthMm));
   formData.append('target_height_mm', String(item.heightMm));
+  if (params.dieCutMode) {
+    formData.append('die_cut_mode', params.dieCutMode);
+  }
+  if (params.holeDiameterMm !== undefined) {
+    formData.append('hole_diameter_mm', String(params.holeDiameterMm));
+  }
+  if (params.holeEarBorderMm !== undefined) {
+    formData.append('hole_ear_border_mm', String(params.holeEarBorderMm));
+  }
+  if (params.holeStyle) {
+    formData.append('hole_style', params.holeStyle);
+  }
+  if (params.holePosition) {
+    formData.append('hole_position', params.holePosition);
+  }
+  if (params.holeXMm !== undefined && params.holeXMm !== null) {
+    formData.append('hole_x_mm', String(params.holeXMm));
+  }
+  if (params.holeYMm !== undefined && params.holeYMm !== null) {
+    formData.append('hole_y_mm', String(params.holeYMm));
+  }
+  if (params.standeeTabCount !== undefined) {
+    formData.append('standee_tab_count', String(params.standeeTabCount));
+  }
+  if (params.standeeTabWidthMm !== undefined) {
+    formData.append('standee_tab_width_mm', String(params.standeeTabWidthMm));
+  }
+  if (params.standeeTabHeightMm !== undefined) {
+    formData.append('standee_tab_height_mm', String(params.standeeTabHeightMm));
+  }
+  if (params.standeeMaterialThicknessMm !== undefined) {
+    formData.append('standee_material_thickness_mm', String(params.standeeMaterialThicknessMm));
+  }
+  if (params.standeeSlotToleranceMm !== undefined) {
+    formData.append('standee_slot_tolerance_mm', String(params.standeeSlotToleranceMm));
+  }
+  if (params.standeeTabOffsetXMm !== undefined) {
+    formData.append('standee_tab_offset_x_mm', String(params.standeeTabOffsetXMm));
+  }
+  if (params.standeeTabSpacingMm !== undefined) {
+    formData.append('standee_tab_spacing_mm', String(params.standeeTabSpacingMm));
+  }
+  if (params.standeeBaseShape) {
+    formData.append('standee_base_shape', params.standeeBaseShape);
+  }
+  if (params.standeeBaseWidthMm !== undefined && params.standeeBaseWidthMm !== null) {
+    formData.append('standee_base_width_mm', String(params.standeeBaseWidthMm));
+  }
+  if (params.standeeBaseHeightMm !== undefined && params.standeeBaseHeightMm !== null) {
+    formData.append('standee_base_height_mm', String(params.standeeBaseHeightMm));
+  }
 
   const response = await fetch(`${getApiBaseUrl()}/api/v1/image/auto-trace`, {
     method: 'POST',
@@ -303,25 +380,36 @@ export function buildPrepressExportPayload(input: {
   vectorItems: VectorPathItem[];
   shapeItems?: ShapeItem[];
   textItems?: TextItem[];
+  selectedLayerIds?: string[];
 }): PrepressExportPayload {
-  const shapeVectors = (input.shapeItems ?? []).map((shape) => {
-    const { d, closed, scaleX, scaleY } = shapeItemToSvgPathMm(shape);
-    return {
-      id: shape.id,
-      layer_id: shape.layerId,
-      name: shape.name,
-      svg_path_data: d,
-      x_mm: shape.xMm,
-      y_mm: shape.yMm,
-      stroke_width_mm: Math.max(0.1, shape.strokeWidthMm),
-      closed,
-      scale_x: scaleX,
-      scale_y: scaleY,
-      rotation_deg: shape.rotationDeg,
-      fill: shape.fill,
-      stroke: shape.stroke,
-    };
-  });
+  const allowedSet = input.selectedLayerIds ? new Set(input.selectedLayerIds) : null;
+  const isLayerIncluded = (layerId: string) =>
+    allowedSet === null ? true : allowedSet.has(layerId);
+
+  const shapeVectors = (input.shapeItems ?? [])
+    .filter((shape) => isLayerIncluded(shape.layerId))
+    .map((shape) => {
+      const { d, closed, scaleX, scaleY } = shapeItemToSvgPathMm(shape);
+      return {
+        id: shape.id,
+        layer_id: shape.layerId,
+        name: shape.name,
+        svg_path_data: d,
+        x_mm: shape.xMm,
+        y_mm: shape.yMm,
+        stroke_width_mm: Math.max(0.1, shape.strokeWidthMm),
+        closed,
+        scale_x: scaleX,
+        scale_y: scaleY,
+        rotation_deg: shape.rotationDeg,
+        fill: shape.fill,
+        stroke: shape.stroke,
+      };
+    });
+
+  const filteredArtworks = input.artworkItems.filter((art) => isLayerIncluded(art.layerId));
+  const filteredVectors = input.vectorItems.filter((vec) => isLayerIncluded(vec.layerId));
+  const filteredTexts = (input.textItems ?? []).filter((txt) => isLayerIncluded(txt.layerId));
 
   return {
     filename: input.filename,
@@ -332,7 +420,7 @@ export function buildPrepressExportPayload(input: {
       height_mm: input.paper.heightMm,
     },
     auto_mark: {
-      enabled: input.autoMark.enabled,
+      enabled: input.autoMark.enabled && isLayerIncluded('registration_mark'),
       diameter_mm: input.autoMark.diameterMm,
       inset_mm: input.autoMark.insetMm,
       color: input.autoMark.color,
@@ -343,10 +431,13 @@ export function buildPrepressExportPayload(input: {
       color: layer.color,
       visible: layer.visible,
       locked: layer.locked,
-      printable: layer.printable ?? true,
+      printable:
+        allowedSet !== null
+          ? allowedSet.has(layer.id)
+          : (layer.printable ?? true),
       choke_mm: layer.chokeMm,
     })),
-    artwork_items: input.artworkItems.map((art) => ({
+    artwork_items: filteredArtworks.map((art) => ({
       id: art.id,
       name: art.name,
       data_url: art.dataUrl,
@@ -358,7 +449,7 @@ export function buildPrepressExportPayload(input: {
       rotation_deg: art.rotationDeg,
     })),
     vector_items: [
-      ...input.vectorItems.map((vec) => ({
+      ...filteredVectors.map((vec) => ({
         id: vec.id,
         layer_id: vec.layerId,
         name: vec.name,
@@ -373,7 +464,7 @@ export function buildPrepressExportPayload(input: {
       })),
       ...shapeVectors,
     ],
-    text_items: (input.textItems ?? []).map((txt) => ({
+    text_items: filteredTexts.map((txt) => ({
       id: txt.id,
       layer_id: txt.layerId,
       name: txt.name,

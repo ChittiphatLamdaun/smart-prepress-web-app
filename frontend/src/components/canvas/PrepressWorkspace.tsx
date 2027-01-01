@@ -4,6 +4,7 @@ import dynamic from 'next/dynamic';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
 import { BgRefineModal } from '@/components/modals/BgRefineModal';
+import { DieCutModal } from '@/components/modals/DieCutModal';
 import {
   DuplicateModal,
   type DuplicateModalSubmitOptions,
@@ -41,7 +42,10 @@ import {
 import { useSpecStore } from '@/store/useSpecStore';
 import { useThemeStore } from '@/store/useThemeStore';
 import type {
+  AutoTraceApiResponse,
   BooleanShapeOp,
+  DieCutMode,
+  DieCutRequestOptions,
   ExportFormat,
   ImagePipelineAction,
   QuickTraceApiResponse,
@@ -78,6 +82,7 @@ export function PrepressWorkspace() {
   const [specExportingFormat, setSpecExportingFormat] = useState<SpecExportFormat | null>(null);
   const [isBgRefineModalOpen, setIsBgRefineModalOpen] = useState(false);
   const [isTraceModalOpen, setIsTraceModalOpen] = useState(false);
+  const [dieCutModalMode, setDieCutModalMode] = useState<DieCutMode | null>(null);
   const [shapingOp, setShapingOp] = useState<BooleanShapeOp | null>(null);
 
   const paper = useCanvasStore((s) => s.paper);
@@ -260,33 +265,61 @@ export function PrepressWorkspace() {
     }
   };
 
-  const handleAutoTrace = async () => {
+  const handleOpenDieCut = (initialMode: DieCutMode = 'standard') => {
+    const artwork = getSelectedArtwork();
+    if (!artwork) {
+      showToast('กรุณาเลือกรูปภาพบนกระดานก่อนสั่ง Auto Die-Cut', 'error');
+      return;
+    }
+    setDieCutModalMode(initialMode);
+  };
+
+  const handleConfirmDieCut = async (
+    options: DieCutRequestOptions,
+    precomputed?: AutoTraceApiResponse
+  ) => {
     const artwork = getSelectedArtwork();
     if (!artwork) {
       showToast('กรุณาเลือกรูปภาพบนกระดานก่อนสั่ง Auto Die-Cut', 'error');
       return;
     }
 
-    const offsetMm = useCanvasStore.getState().dieCutOffsetMm;
-    const whiteInkLayer = useLayerStore
-      .getState()
-      .layers.find((layer) => layer.id === 'white_ink_mask');
-    const chokeMm = whiteInkLayer?.chokeMm ?? -0.2;
-
     setProcessingAction('auto-trace');
     try {
-      const result = await autoTraceApi(artwork, { offsetMm, chokeMm });
+      const result = precomputed ?? (await autoTraceApi(artwork, options));
+      useCanvasStore.getState().setDieCutOffsetMm(options.offsetMm);
       useCanvasStore.getState().applyAutoTraceResult(artwork.id, {
         dieCutSvgPathMm: result.die_cut_svg_path_mm,
         whiteInkSvgPathMm: result.white_ink_svg_path_mm,
         offsetMm: result.offset_mm,
         chokeMm: result.choke_mm,
+        dieCutMode: options.dieCutMode,
+        standeeBase: result.standee_base ?? null,
+        createStandeeBase: options.createStandeeBase,
       });
       useProjectStore.getState().markActiveDirty();
-      showToast(
-        `สร้างเส้น Auto Die-Cut (+${result.offset_mm} mm) และ white_ink_mask (${result.choke_mm} mm) สำเร็จ`,
-        'info'
-      );
+      setDieCutModalMode(null);
+
+      if (options.dieCutMode === 'keychain') {
+        showToast(
+          `สร้างเส้น Die-Cut พวงกุญแจ (รู Ø${options.holeDiameterMm.toFixed(1)} mm · Offset +${result.offset_mm} mm) สำเร็จ`,
+          'info'
+        );
+      } else if (options.dieCutMode === 'standee') {
+        const baseText =
+          result.standee_base && options.createStandeeBase
+            ? ` + ฐาน ${result.standee_base.width_mm} × ${result.standee_base.height_mm} mm`
+            : '';
+        showToast(
+          `สร้างเส้น Die-Cut สแตนดี้ ${options.standeeTabCount} ขา${baseText} สำเร็จ`,
+          'info'
+        );
+      } else {
+        showToast(
+          `สร้างเส้น Auto Die-Cut (+${result.offset_mm} mm) และ white_ink_mask (${result.choke_mm} mm) สำเร็จ`,
+          'info'
+        );
+      }
     } catch (err) {
       showToast(
         err instanceof Error ? err.message : 'เชื่อมต่อ API Auto Die-Cut ไม่สำเร็จ',
@@ -585,7 +618,11 @@ export function PrepressWorkspace() {
     showToast(`ดาวน์โหลด "${exported.filename}" เรียบร้อยแล้ว`, 'info');
   };
 
-  const handleConfirmExport = async (options: { filename: string; format: ExportFormat }) => {
+  const handleConfirmExport = async (options: {
+    filename: string;
+    format: ExportFormat;
+    selectedLayerIds?: string[];
+  }) => {
     setIsExporting(true);
     try {
       const payload = buildPrepressExportPayload({
@@ -598,11 +635,15 @@ export function PrepressWorkspace() {
         vectorItems,
         shapeItems,
         textItems,
+        selectedLayerIds: options.selectedLayerIds,
       });
       const { blob, filename } = await exportPrepressApi(payload);
       triggerBlobDownload(blob, filename);
       setIsExportModalOpen(false);
-      showToast(`ส่งออกไฟล์ "${filename}" เรียบร้อยแล้ว`, 'info');
+      const countText = options.selectedLayerIds
+        ? ` (${options.selectedLayerIds.length} เลเยอร์)`
+        : '';
+      showToast(`ส่งออกไฟล์ "${filename}"${countText} เรียบร้อยแล้ว`, 'info');
     } catch (err) {
       showToast(
         err instanceof Error ? err.message : 'ส่งออกไฟล์ Prepress ไม่สำเร็จ',
@@ -721,7 +762,7 @@ export function PrepressWorkspace() {
               onOpenNewSheet={() => setSheetModalMode('resize')}
               onRemoveBg={handleRemoveBg}
               onOpenBgRefine={handleOpenBgRefine}
-              onAutoTrace={handleAutoTrace}
+              onAutoTrace={handleOpenDieCut}
               onOpenTrace={handleOpenTrace}
               onOpenDuplicate={handleOpenDuplicate}
               onBooleanShapes={(op) => void handleBooleanShapes(op)}
@@ -770,6 +811,20 @@ export function PrepressWorkspace() {
           onClose={() => setIsBgRefineModalOpen(false)}
           onApply={handleApplyBgRefine}
           onNotify={(msg, tone) => showToast(msg, tone)}
+        />
+      )}
+
+      {selectedArtwork && dieCutModalMode !== null && (
+        <DieCutModal
+          key={`diecut_${selectedArtwork.id}_${dieCutModalMode}`}
+          open={true}
+          artwork={selectedArtwork}
+          initialMode={dieCutModalMode}
+          initialOffsetMm={dieCutOffsetMm}
+          chokeMm={layers.find((layer) => layer.id === 'white_ink_mask')?.chokeMm ?? -0.2}
+          isSubmitting={processingAction === 'auto-trace'}
+          onClose={() => setDieCutModalMode(null)}
+          onConfirm={(opts, precomputed) => void handleConfirmDieCut(opts, precomputed)}
         />
       )}
 

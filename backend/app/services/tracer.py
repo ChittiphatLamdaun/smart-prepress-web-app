@@ -13,9 +13,22 @@ import pyclipper
 import vtracer
 
 from app.core.config import settings
-from app.schemas.image_pipeline import AutoTraceResponse, QuickTraceResponse
+from app.schemas.image_pipeline import (
+    AutoTraceResponse,
+    DieCutMode,
+    KeychainHolePosition,
+    KeychainHoleStyle,
+    QuickTraceResponse,
+    StandeeBaseShape,
+)
 from app.schemas.prepress import BoundingBoxMm
 from app.services.bg_remover import decode_image_rgba, encode_rgba_png_bytes
+from app.services.diecut_modes import (
+    apply_keychain_diecut,
+    apply_standee_diecut,
+    clipper_paths_to_shapely,
+    shapely_to_svg_and_bounds,
+)
 from app.services.units import px_to_mm
 
 # 1 Clipper integer unit = 0.001 mm (1 micron) for high-precision prepress geometry
@@ -161,8 +174,25 @@ def auto_trace_image(
     choke_mm: float = -0.2,
     target_width_mm: float | None = None,
     target_height_mm: float | None = None,
+    die_cut_mode: DieCutMode = "standard",
+    hole_diameter_mm: float = 3.0,
+    hole_ear_border_mm: float = 2.5,
+    hole_style: KeychainHoleStyle = "ear",
+    hole_position: KeychainHolePosition = "top_center",
+    hole_x_mm: float | None = None,
+    hole_y_mm: float | None = None,
+    standee_tab_count: Literal[1, 2] = 1,
+    standee_tab_width_mm: float = 20.0,
+    standee_tab_height_mm: float = 3.2,
+    standee_material_thickness_mm: float = 3.0,
+    standee_slot_tolerance_mm: float = -0.1,
+    standee_tab_offset_x_mm: float = 0.0,
+    standee_tab_spacing_mm: float = 16.0,
+    standee_base_shape: StandeeBaseShape = "oval",
+    standee_base_width_mm: float | None = None,
+    standee_base_height_mm: float | None = None,
 ) -> AutoTraceResponse:
-    """Trace image silhouette into exact millimeter Die-Cut and White Ink Mask SVG paths."""
+    """Trace image silhouette into exact millimeter Die-Cut (Standard / Keychain / Standee+Base) and White Ink Mask."""
     if not math.isfinite(offset_mm) or offset_mm < 0:
         raise ValueError("offset_mm must be a finite number >= 0.")
     if not math.isfinite(choke_mm) or choke_mm > 0:
@@ -227,7 +257,41 @@ def auto_trace_image(
         join_type=pyclipper.JT_MITER if choke_mm == 0 else pyclipper.JT_ROUND,
     )
 
-    die_cut_svg, die_cut_bounds = _clipper_paths_to_svg_and_bounds(die_cut_paths)
+    hole_center_mm = None
+    standee_tab_centers_x_mm = None
+    standee_base = None
+
+    if die_cut_mode == "keychain" and die_cut_paths:
+        base_geom = clipper_paths_to_shapely(die_cut_paths, CLIPPER_SCALE)
+        keychain_geom, hole_center_mm = apply_keychain_diecut(
+            base_geom,
+            hole_diameter_mm=hole_diameter_mm,
+            hole_ear_border_mm=hole_ear_border_mm,
+            hole_style=hole_style,
+            hole_position=hole_position,
+            hole_x_mm=hole_x_mm,
+            hole_y_mm=hole_y_mm,
+        )
+        die_cut_svg, die_cut_bounds = shapely_to_svg_and_bounds(keychain_geom)
+    elif die_cut_mode == "standee" and die_cut_paths:
+        base_geom = clipper_paths_to_shapely(die_cut_paths, CLIPPER_SCALE)
+        standee_geom, standee_base, standee_tab_centers_x_mm = apply_standee_diecut(
+            base_geom,
+            tab_count=standee_tab_count,
+            tab_width_mm=standee_tab_width_mm,
+            tab_height_mm=standee_tab_height_mm,
+            material_thickness_mm=standee_material_thickness_mm,
+            slot_tolerance_mm=standee_slot_tolerance_mm,
+            tab_offset_x_mm=standee_tab_offset_x_mm,
+            tab_spacing_mm=standee_tab_spacing_mm,
+            base_shape=standee_base_shape,
+            base_width_mm=standee_base_width_mm,
+            base_height_mm=standee_base_height_mm,
+        )
+        die_cut_svg, die_cut_bounds = shapely_to_svg_and_bounds(standee_geom)
+    else:
+        die_cut_svg, die_cut_bounds = _clipper_paths_to_svg_and_bounds(die_cut_paths)
+
     white_svg, white_bounds = _clipper_paths_to_svg_and_bounds(white_paths)
 
     return AutoTraceResponse(
@@ -237,10 +301,14 @@ def auto_trace_image(
         artwork_height_mm=round(artwork_height_mm, 3),
         offset_mm=offset_mm,
         choke_mm=choke_mm,
+        die_cut_mode=die_cut_mode,
         die_cut_svg_path_mm=die_cut_svg,
         white_ink_svg_path_mm=white_svg,
         die_cut_bounds_mm=die_cut_bounds,
         white_ink_bounds_mm=white_bounds,
+        hole_center_mm=hole_center_mm,
+        standee_tab_centers_x_mm=standee_tab_centers_x_mm,
+        standee_base=standee_base,
     )
 
 

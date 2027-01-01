@@ -523,17 +523,27 @@ def export_prepress_pdf(request: PrepressExportRequest) -> bytes:
     if font_file is not None:
         page.insert_font(fontname=font_name, fontfile=font_file)
 
-    # Register all 6 standard layers + custom layers as real PDF Optional Content Groups
+    # Register ONLY printable standard & custom layers as PDF Optional Content Groups
+    # so UV Print exports (.pdf / .ai) never embed unwanted cut layers.
     ocgs: dict[str, int] = {}
+    exported_layer_names: list[str] = []
     for layer in get_standard_layers():
         override = state_map.get(layer.id)
+        if override is not None and not override.printable:
+            continue
         is_visible = override.visible if override is not None else layer.visible
         ocgs[layer.id] = doc.add_ocg(layer.id, on=is_visible)
+        exported_layer_names.append(layer.spot_color_name)
     for c_layer in custom_layers:
+        if not c_layer.printable:
+            continue
         ocgs[c_layer.id] = doc.add_ocg(c_layer.name or c_layer.id, on=c_layer.visible)
+        exported_layer_names.append(c_layer.name or c_layer.id)
 
     marks_result = None
-    if request.auto_mark.enabled:
+    reg_override = state_map.get("registration_mark")
+    reg_printable = reg_override is None or reg_override.printable
+    if request.auto_mark.enabled and reg_printable:
         marks_result = calculate_registration_marks(
             width_mm=width_mm,
             height_mm=height_mm,
@@ -602,21 +612,204 @@ def export_prepress_pdf(request: PrepressExportRequest) -> bytes:
             font_name=font_name,
         )
 
+    is_ai = request.format == "ai"
+    spot_summary = ", ".join(exported_layer_names) if exported_layer_names else "None"
     doc.set_metadata(
         {
             "title": f"{request.filename} ({request.paper.preset} {width_mm}x{height_mm}mm)",
             "author": "Smart Prepress Web App",
-            "subject": (
-                "Prepress 6-Layer Export | Spot Colors: "
-                "Registration, CutContour, KissCut, Crease, CMYK, RDG_WHITE"
+            "subject": f"Prepress Export ({len(ocgs)} layers) | Layers: {spot_summary}",
+            "creator": (
+                "Adobe Illustrator compatible (Smart Prepress Backend)"
+                if is_ai
+                else "Smart Prepress Backend (PyMuPDF)"
             ),
-            "creator": "Smart Prepress Backend (PyMuPDF)",
         }
     )
 
     pdf_bytes = doc.tobytes(deflate=True)
     doc.close()
     return pdf_bytes
+
+
+def export_prepress_ai(request: PrepressExportRequest) -> bytes:
+    """Export an Adobe Illustrator (.ai) PDF-compatible file with OCG layers in exact mm."""
+    ai_request = request.model_copy(update={"format": "ai"})
+    return export_prepress_pdf(ai_request)
+
+
+_DXF_LAYER_STYLE: dict[str, tuple[int, str]] = {
+    "registration_mark": (7, "CONTINUOUS"),
+    "die_cut": (6, "CONTINUOUS"),
+    "kiss_cut": (4, "CONTINUOUS"),
+    "crease": (3, "DASHED"),
+    "print_artwork": (5, "CONTINUOUS"),
+    "white_ink_mask": (8, "CONTINUOUS"),
+}
+
+
+def _sanitize_dxf_layer_name(raw_name: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9_-]+", "_", raw_name.strip())
+    return cleaned or "LAYER"
+
+
+def export_prepress_dxf(request: PrepressExportRequest) -> bytes:
+    """Export a universal AutoCAD R12 (AC1009) 1:1 millimeter DXF for laser & high-speed cutters.
+
+    Coordinates flip the Y-axis from top-left screen coordinates into upright CAD coordinates
+    (dxf_y = height_mm - canvas_y) so cut lines match the UV printed sheet accurately.
+    """
+    width_mm = float(request.paper.width_mm)
+    height_mm = float(request.paper.height_mm)
+    state_map = _layer_state_map(request.layers)
+    custom_layers = _collect_custom_layers(request)
+
+    active_layer_defs: list[tuple[str, int, str]] = []
+    printable_layer_ids: set[str] = set()
+    layer_dxf_names: dict[str, str] = {}
+
+    for layer in get_standard_layers():
+        override = state_map.get(layer.id)
+        if override is not None and not override.printable:
+            continue
+        aci, ltype = _DXF_LAYER_STYLE.get(layer.id, (7, "CONTINUOUS"))
+        dxf_name = _sanitize_dxf_layer_name(layer.id)
+        active_layer_defs.append((dxf_name, aci, ltype))
+        printable_layer_ids.add(layer.id)
+        layer_dxf_names[layer.id] = dxf_name
+
+    for c_layer in custom_layers:
+        if not c_layer.printable:
+            continue
+        dxf_name = _sanitize_dxf_layer_name(c_layer.name or c_layer.id)
+        active_layer_defs.append((dxf_name, 5, "CONTINUOUS"))
+        printable_layer_ids.add(c_layer.id)
+        layer_dxf_names[c_layer.id] = dxf_name
+
+    lines: list[str] = [
+        # HEADER
+        "0", "SECTION",
+        "2", "HEADER",
+        "9", "$ACADVER", "1", "AC1009",
+        "9", "$INSUNITS", "70", "4",
+        "9", "$MEASUREMENT", "70", "1",
+        "9", "$EXTMIN", "10", "0.000", "20", "0.000", "30", "0.000",
+        "9", "$EXTMAX", "10", f"{width_mm:.3f}", "20", f"{height_mm:.3f}", "30", "0.000",
+        "0", "ENDSEC",
+        # TABLES (LTYPE + LAYER)
+        "0", "SECTION",
+        "2", "TABLES",
+        "0", "TABLE",
+        "2", "LTYPE",
+        "70", "2",
+        "0", "LTYPE",
+        "2", "CONTINUOUS", "70", "0", "3", "Solid line", "72", "65", "73", "0", "40", "0.0",
+        "0", "LTYPE",
+        "2", "DASHED", "70", "0", "3", "Dashed __ __ __", "72", "65", "73", "2", "40", "4.0",
+        "49", "2.5", "49", "-1.5",
+        "0", "ENDTAB",
+        "0", "TABLE",
+        "2", "LAYER",
+        "70", str(len(active_layer_defs)),
+    ]
+
+    for dxf_name, aci, ltype in active_layer_defs:
+        lines.extend([
+            "0", "LAYER",
+            "2", dxf_name,
+            "70", "0",
+            "62", str(aci),
+            "6", ltype,
+        ])
+
+    lines.extend([
+        "0", "ENDTAB",
+        "0", "ENDSEC",
+        # ENTITIES
+        "0", "SECTION",
+        "2", "ENTITIES",
+    ])
+
+    # 1) Registration marks (4 x CIRCLE in upright CAD mm coordinates)
+    if request.auto_mark.enabled and "registration_mark" in printable_layer_ids:
+        marks_result = calculate_registration_marks(
+            width_mm=width_mm,
+            height_mm=height_mm,
+            diameter_mm=request.auto_mark.diameter_mm,
+            inset_mm=request.auto_mark.inset_mm,
+            preset=request.paper.preset,
+        )
+        mark_layer_name = layer_dxf_names.get("registration_mark", "registration_mark")
+        for mark in marks_result.marks:
+            dxf_y = height_mm - mark.cy_mm
+            lines.extend([
+                "0", "CIRCLE",
+                "8", mark_layer_name,
+                "62", "7",
+                "10", f"{mark.cx_mm:.3f}",
+                "20", f"{dxf_y:.3f}",
+                "30", "0.000",
+                "40", f"{mark.radius_mm:.3f}",
+            ])
+
+    # 2) Vector cut paths across printable layers (POLYLINE / VERTEX / SEQEND)
+    for vec in request.vector_items:
+        if vec.layer_id not in printable_layer_ids:
+            continue
+        polylines = _svg_path_to_polylines_mm(vec.svg_path_data)
+        if not polylines:
+            continue
+
+        dxf_layer_name = layer_dxf_names.get(vec.layer_id, _sanitize_dxf_layer_name(vec.layer_id))
+        aci, _ = _DXF_LAYER_STYLE.get(vec.layer_id, (5, "CONTINUOUS"))
+
+        for raw_poly in polylines:
+            pts = [
+                _transform_local_point(
+                    lx,
+                    ly,
+                    vec.x_mm,
+                    vec.y_mm,
+                    vec.scale_x,
+                    vec.scale_y,
+                    vec.rotation_deg,
+                )
+                for lx, ly in raw_poly
+            ]
+            # Deduplicate closing seam point so laser cutters never double-burn the start vertex
+            if vec.closed and len(pts) > 2:
+                if abs(pts[0][0] - pts[-1][0]) < 1e-4 and abs(pts[0][1] - pts[-1][1]) < 1e-4:
+                    pts = pts[:-1]
+            if len(pts) < 2:
+                continue
+
+            lines.extend([
+                "0", "POLYLINE",
+                "8", dxf_layer_name,
+                "62", str(aci),
+                "66", "1",
+                "70", "1" if vec.closed else "0",
+            ])
+            for wx, wy in pts:
+                dxf_y = height_mm - wy
+                lines.extend([
+                    "0", "VERTEX",
+                    "8", dxf_layer_name,
+                    "10", f"{wx:.3f}",
+                    "20", f"{dxf_y:.3f}",
+                    "30", "0.000",
+                ])
+            lines.extend([
+                "0", "SEQEND",
+                "8", dxf_layer_name,
+            ])
+
+    lines.extend([
+        "0", "ENDSEC",
+        "0", "EOF",
+        "",
+    ])
+    return "\n".join(lines).encode("utf-8")
 
 
 def build_production_spec_dict(request: ProductionSpecRequest) -> dict[str, object]:

@@ -477,4 +477,76 @@ describe('Studio Light/Dark theme, layers, multi-page, shapes, text & crop', () 
     // Zero-dimension SVG falls back to item naturalWidthPx / naturalHeightPx
     expect(computeSvgPreviewCanvasSize(0, 0, 1200, 600)).toEqual({ width: 2048, height: 1024 });
   });
+
+  it('creates standee base on die_cut layer, replaces on re-run, cleans up, and supports Undo', () => {
+    const art = useCanvasStore.getState().addArtworkItem({
+      name: 'chibi.png',
+      dataUrl: 'data:image/png;base64,AAAA',
+      naturalWidthPx: 600,
+      naturalHeightPx: 900,
+      xMm: 100,
+      yMm: 100,
+      widthMm: 60,
+      heightMm: 90,
+    });
+
+    useCanvasStore.getState().applyAutoTraceResult(art.id, {
+      dieCutSvgPathMm: 'M 0 0 L 60 0 L 60 95 L 0 95 Z',
+      whiteInkSvgPathMm: 'M 1 1 L 59 1 L 59 89 L 1 89 Z',
+      offsetMm: 2,
+      chokeMm: -0.2,
+      dieCutMode: 'standee',
+      createStandeeBase: true,
+      standeeBase: {
+        svg_path_local_mm:
+          'M 0 15 L 60 15 L 60 30 L 0 30 Z M 20 13 L 40 13 L 40 16 L 20 16 Z',
+        width_mm: 60,
+        height_mm: 30,
+        base_shape: 'oval',
+        tab_count: 1,
+        slot_width_mm: 19.9,
+        slot_height_mm: 2.9,
+      },
+    });
+
+    expect(useCanvasStore.getState().vectorItems).toHaveLength(2);
+    expect(useCanvasStore.getState().vectorItems[0].name).toContain('สแตนดี้');
+    expect(useCanvasStore.getState().shapeItems).toHaveLength(1);
+    const base1 = useCanvasStore.getState().shapeItems[0];
+    expect(base1.layerId).toBe('die_cut');
+    expect(base1.shapeType).toBe('path');
+    expect(base1.sourceArtworkId).toBe(art.id);
+    expect(base1.yMm).toBeGreaterThan(art.yMm + art.heightMm);
+
+    // Re-running with 2 tabs replaces the previous base (no duplicate leftover)
+    useCanvasStore.getState().applyAutoTraceResult(art.id, {
+      dieCutSvgPathMm: 'M 0 0 L 60 0 L 60 95 L 0 95 Z',
+      whiteInkSvgPathMm: '',
+      offsetMm: 2,
+      chokeMm: -0.2,
+      dieCutMode: 'standee',
+      createStandeeBase: true,
+      standeeBase: {
+        svg_path_local_mm: 'M 0 0 L 70 0 L 70 30 L 0 30 Z',
+        width_mm: 70,
+        height_mm: 30,
+        base_shape: 'rounded_rect',
+        tab_count: 2,
+        slot_width_mm: 11.9,
+        slot_height_mm: 2.9,
+      },
+    });
+    expect(useCanvasStore.getState().shapeItems).toHaveLength(1);
+    expect(useCanvasStore.getState().shapeItems[0].name).toContain('2 ขา');
+
+    // Undo restores the 1-tab standee base in 1 step
+    useCanvasStore.getState().undo();
+    expect(useCanvasStore.getState().shapeItems).toHaveLength(1);
+    expect(useCanvasStore.getState().shapeItems[0].name).toContain('1 ขา');
+
+    // clearArtworkTraces cleans up both vector paths and linked standee base
+    useCanvasStore.getState().clearArtworkTraces(art.id);
+    expect(useCanvasStore.getState().vectorItems).toHaveLength(0);
+    expect(useCanvasStore.getState().shapeItems).toHaveLength(0);
+  });
 });

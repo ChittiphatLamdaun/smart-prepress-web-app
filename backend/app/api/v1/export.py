@@ -4,6 +4,8 @@ from fastapi import APIRouter, HTTPException, Response, status
 
 from app.schemas.export import PrepressExportRequest, ProductionSpecRequest
 from app.services.exporter import (
+    export_prepress_ai,
+    export_prepress_dxf,
     export_prepress_pdf,
     export_prepress_svg,
     export_production_spec_json,
@@ -16,12 +18,20 @@ router = APIRouter(prefix="/export", tags=["export"])
 
 @router.post("/prepress")
 def post_export_prepress(payload: PrepressExportRequest) -> Response:
-    """Export print-ready layered PDF (OCG) or millimeter-scaled layered SVG."""
+    """Export print-ready layered PDF/AI (UV Print), DXF (Laser/Cutter), or layered SVG."""
     try:
         if payload.format == "svg":
             content = export_prepress_svg(payload)
             media_type = "image/svg+xml"
             filename = sanitize_filename(payload.filename, "svg")
+        elif payload.format == "dxf":
+            content = export_prepress_dxf(payload)
+            media_type = "application/dxf"
+            filename = sanitize_filename(payload.filename, "dxf")
+        elif payload.format == "ai":
+            content = export_prepress_ai(payload)
+            media_type = "application/postscript"
+            filename = sanitize_filename(payload.filename, "ai")
         else:
             content = export_prepress_pdf(payload)
             media_type = "application/pdf"
@@ -32,12 +42,18 @@ def post_export_prepress(payload: PrepressExportRequest) -> Response:
             detail=str(exc),
         ) from exc
 
+    printable_count = (
+        sum(1 for layer in payload.layers if layer.printable)
+        if payload.layers
+        else 6
+    )
+
     return Response(
         content=content,
         media_type=media_type,
         headers={
             "Content-Disposition": f'attachment; filename="{filename}"',
-            "X-Layer-Count": "6",
+            "X-Layer-Count": str(printable_count),
         },
     )
 

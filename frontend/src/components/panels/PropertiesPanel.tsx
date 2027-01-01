@@ -55,6 +55,7 @@ import { useLayerStore } from '@/store/useLayerStore';
 import type {
   AlignDirection,
   BooleanShapeOp,
+  DieCutMode,
   ImagePipelineAction,
   PaperPreset,
   ShapeShadowPreset,
@@ -71,7 +72,7 @@ interface PropertiesPanelProps {
   onOpenNewSheet: () => void;
   onRemoveBg: () => void;
   onOpenBgRefine: () => void;
-  onAutoTrace: () => void;
+  onAutoTrace: (initialMode?: DieCutMode) => void;
   onOpenTrace: () => void;
   onOpenDuplicate: () => void;
   onBooleanShapes?: (op: BooleanShapeOp) => void;
@@ -926,7 +927,7 @@ export function PropertiesPanel({
                   size="sm"
                   className="w-full"
                   disabled={processingAction !== null}
-                  onClick={onAutoTrace}
+                  onClick={() => onAutoTrace('standard')}
                 >
                   {processingAction === 'auto-trace' ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -935,6 +936,36 @@ export function PropertiesPanel({
                   )}
                   <span>Auto Die-Cut</span>
                 </Button>
+
+                <div className="grid grid-cols-3 gap-1">
+                  <button
+                    type="button"
+                    disabled={processingAction !== null}
+                    onClick={() => onAutoTrace('standard')}
+                    className={MINI_BTN}
+                    title="ไดคัดธรรมดารอบชิ้นงาน"
+                  >
+                    ธรรมดา
+                  </button>
+                  <button
+                    type="button"
+                    disabled={processingAction !== null}
+                    onClick={() => onAutoTrace('keychain')}
+                    className={MINI_BTN}
+                    title="ไดคัดพวงกุญแจพร้อมรูใส่ห่วง"
+                  >
+                    พวงกุญแจ
+                  </button>
+                  <button
+                    type="button"
+                    disabled={processingAction !== null}
+                    onClick={() => onAutoTrace('standee')}
+                    className={MINI_BTN}
+                    title="ไดคัดสแตนดี้พร้อมฐานและตัวล็อก"
+                  >
+                    สแตนดี้+ฐาน
+                  </button>
+                </div>
               </div>
 
               {/* Remove BG: Auto + Manual Brush (Erase / Restore) */}
@@ -1006,7 +1037,7 @@ export function PropertiesPanel({
                     size="sm"
                     className="w-full border-amber-400 text-amber-800 dark:border-amber-500/40 dark:text-amber-100"
                     disabled={processingAction !== null}
-                    onClick={onAutoTrace}
+                    onClick={() => onAutoTrace('standard')}
                   >
                     คำนวณเส้นตัดใหม่ ({dieCutOffsetMm} mm)
                   </Button>

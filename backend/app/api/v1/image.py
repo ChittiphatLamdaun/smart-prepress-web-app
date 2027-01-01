@@ -6,8 +6,12 @@ from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
 
 from app.schemas.image_pipeline import (
     AutoTraceResponse,
+    DieCutMode,
+    KeychainHolePosition,
+    KeychainHoleStyle,
     QuickTraceResponse,
     RemoveBgResponse,
+    StandeeBaseShape,
 )
 from app.services.bg_remover import remove_background_bytes
 from app.services.tracer import auto_trace_image, quick_trace_image
@@ -35,9 +39,32 @@ async def post_auto_trace(
     choke_mm: float = Form(-0.2),
     target_width_mm: float | None = Form(None),
     target_height_mm: float | None = Form(None),
+    die_cut_mode: DieCutMode = Form("standard"),
+    hole_diameter_mm: float = Form(3.0),
+    hole_ear_border_mm: float = Form(2.5),
+    hole_style: KeychainHoleStyle = Form("ear"),
+    hole_position: KeychainHolePosition = Form("top_center"),
+    hole_x_mm: float | None = Form(None),
+    hole_y_mm: float | None = Form(None),
+    standee_tab_count: int = Form(1),
+    standee_tab_width_mm: float = Form(20.0),
+    standee_tab_height_mm: float = Form(3.2),
+    standee_material_thickness_mm: float = Form(3.0),
+    standee_slot_tolerance_mm: float = Form(-0.1),
+    standee_tab_offset_x_mm: float = Form(0.0),
+    standee_tab_spacing_mm: float = Form(16.0),
+    standee_base_shape: StandeeBaseShape = Form("oval"),
+    standee_base_width_mm: float | None = Form(None),
+    standee_base_height_mm: float | None = Form(None),
 ) -> AutoTraceResponse:
-    """Generate smooth die_cut (+offset_mm) and white_ink_mask (choke_mm) SVG paths in mm."""
+    """Generate die_cut (Standard / Keychain / Standee+Base) and white_ink_mask SVG paths in mm."""
     raw_bytes = await file.read()
+    if standee_tab_count not in (1, 2):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="standee_tab_count must be 1 or 2.",
+        )
+    tab_count_literal: Literal[1, 2] = 2 if standee_tab_count == 2 else 1
     try:
         return auto_trace_image(
             image_bytes=raw_bytes,
@@ -45,6 +72,23 @@ async def post_auto_trace(
             choke_mm=choke_mm,
             target_width_mm=target_width_mm,
             target_height_mm=target_height_mm,
+            die_cut_mode=die_cut_mode,
+            hole_diameter_mm=hole_diameter_mm,
+            hole_ear_border_mm=hole_ear_border_mm,
+            hole_style=hole_style,
+            hole_position=hole_position,
+            hole_x_mm=hole_x_mm,
+            hole_y_mm=hole_y_mm,
+            standee_tab_count=tab_count_literal,
+            standee_tab_width_mm=standee_tab_width_mm,
+            standee_tab_height_mm=standee_tab_height_mm,
+            standee_material_thickness_mm=standee_material_thickness_mm,
+            standee_slot_tolerance_mm=standee_slot_tolerance_mm,
+            standee_tab_offset_x_mm=standee_tab_offset_x_mm,
+            standee_tab_spacing_mm=standee_tab_spacing_mm,
+            standee_base_shape=standee_base_shape,
+            standee_base_width_mm=standee_base_width_mm,
+            standee_base_height_mm=standee_base_height_mm,
         )
     except ValueError as exc:
         raise HTTPException(

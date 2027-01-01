@@ -16,6 +16,7 @@ from PIL import Image
 from app.main import app
 from app.schemas.export import (
     ExportArtworkItem,
+    ExportLayerState,
     ExportVectorItem,
     PrepressExportRequest,
     ProductionSpecRequest,
@@ -23,6 +24,8 @@ from app.schemas.export import (
 from app.schemas.prepress import PaperSpec
 from app.services.exporter import (
     MM_TO_PT,
+    export_prepress_ai,
+    export_prepress_dxf,
     export_prepress_pdf,
     export_prepress_svg,
     export_production_spec_json,
@@ -258,3 +261,75 @@ class TestExportApiEndpoints:
             assert resp.status_code == 200
             assert expected_ctype in resp.headers["content-type"]
             assert "attachment;" in resp.headers["content-disposition"]
+
+    def test_uv_print_pdf_and_ai_contain_only_mark_artwork_and_white_ink(self) -> None:
+        uv_layers = [
+            ExportLayerState(id="registration_mark", printable=True),
+            ExportLayerState(id="die_cut", printable=False),
+            ExportLayerState(id="kiss_cut", printable=False),
+            ExportLayerState(id="crease", printable=False),
+            ExportLayerState(id="print_artwork", printable=True),
+            ExportLayerState(id="white_ink_mask", printable=True),
+        ]
+        for fmt, fn, expected_ctype in (
+            ("pdf", export_prepress_pdf, "application/pdf"),
+            ("ai", export_prepress_ai, "application/postscript"),
+        ):
+            req = _build_export_request(fmt=fmt).model_copy(update={"layers": uv_layers})
+            raw = fn(req)
+            assert raw.startswith(b"%PDF-")
+
+            doc = fitz.open(stream=raw, filetype="pdf")
+            try:
+                ocg_names = {info["name"] for info in doc.get_ocgs().values()}
+                assert ocg_names == {"registration_mark", "print_artwork", "white_ink_mask"}
+                assert "die_cut" not in ocg_names
+                if fmt == "ai":
+                    assert "Illustrator" in (doc.metadata.get("creator") or "")
+            finally:
+                doc.close()
+
+            resp = client.post("/api/v1/export/prepress", json=req.model_dump())
+            assert resp.status_code == 200
+            assert expected_ctype in resp.headers["content-type"]
+            assert resp.headers["x-layer-count"] == "3"
+            assert f'.{fmt}"' in resp.headers["content-disposition"]
+
+    def test_laser_cut_dxf_exports_upright_mm_marks_and_cut_polylines(self) -> None:
+        cut_layers = [
+            ExportLayerState(id="registration_mark", printable=True),
+            ExportLayerState(id="die_cut", printable=True),
+            ExportLayerState(id="kiss_cut", printable=True),
+            ExportLayerState(id="crease", printable=True),
+            ExportLayerState(id="print_artwork", printable=False),
+            ExportLayerState(id="white_ink_mask", printable=False),
+        ]
+        req = _build_export_request(
+            fmt="dxf", preset="A0", width_mm=841.0, height_mm=1189.0
+        ).model_copy(update={"layers": cut_layers})
+        dxf_bytes = export_prepress_dxf(req)
+        dxf_text = dxf_bytes.decode("utf-8")
+
+        assert "AC1009" in dxf_text
+        assert "$INSUNITS\n70\n4" in dxf_text
+        assert "0\nLAYER\n2\nregistration_mark" in dxf_text
+        assert "0\nLAYER\n2\ndie_cut" in dxf_text
+        assert "0\nLAYER\n2\nprint_artwork" not in dxf_text
+        assert "0\nLAYER\n2\nwhite_ink_mask" not in dxf_text
+
+        # 4 registration marks as CIRCLE entities with upright CAD Y-axis (1189 - 8 = 1181.0)
+        assert dxf_text.count("0\nCIRCLE\n") == 4
+        assert "10\n8.000\n20\n1181.000\n30\n0.000\n40\n3.000" in dxf_text
+        assert "10\n833.000\n20\n8.000\n30\n0.000\n40\n3.000" in dxf_text
+
+        # Die-cut square emitted as closed POLYLINE (70=1) with 4 deduplicated VERTEX records
+        assert "0\nPOLYLINE\n8\ndie_cut\n62\n6\n66\n1\n70\n1" in dxf_text
+        assert dxf_text.count("0\nVERTEX\n") == 4
+        assert "0\nSEQEND\n8\ndie_cut" in dxf_text
+
+        # HTTP endpoint contract
+        resp = client.post("/api/v1/export/prepress", json=req.model_dump())
+        assert resp.status_code == 200
+        assert "application/dxf" in resp.headers["content-type"]
+        assert resp.headers["x-layer-count"] == "4"
+        assert '.dxf"' in resp.headers["content-disposition"]

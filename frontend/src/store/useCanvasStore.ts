@@ -7,6 +7,7 @@ import type {
   AutoMarkConfig,
   CanvasDocumentSnapshot,
   ColorMode,
+  DieCutMode,
   DisplayUnit,
   DuplicateLayoutApiResponse,
   DuplicateSummary,
@@ -23,6 +24,7 @@ import type {
   ShapeItem,
   ShapeShadowPreset,
   ShapeType,
+  StandeeBaseApiInfo,
   TextItem,
   ToolMode,
   VectorPathItem,
@@ -181,6 +183,9 @@ export interface ApplyAutoTraceInput {
   whiteInkSvgPathMm: string;
   offsetMm: number;
   chokeMm: number;
+  dieCutMode?: DieCutMode;
+  standeeBase?: StandeeBaseApiInfo | null;
+  createStandeeBase?: boolean;
 }
 
 export interface CropArtworkPayload {
@@ -1417,6 +1422,12 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
 
       const newVectors: VectorPathItem[] = [];
       const inheritedPageId = artwork.pageId ?? state.activePageId;
+      const modeLabel =
+        payload.dieCutMode === 'keychain'
+          ? `Die-Cut พวงกุญแจ +${payload.offsetMm}mm`
+          : payload.dieCutMode === 'standee'
+            ? `Die-Cut สแตนดี้ +${payload.offsetMm}mm`
+            : `Die-Cut +${payload.offsetMm}mm`;
 
       if (payload.dieCutSvgPathMm.trim().length > 0) {
         newVectors.push({
@@ -1424,7 +1435,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
           kind: 'die_cut_path',
           layerId: routeItemKindToLayerId('die_cut_path'),
           pageId: inheritedPageId,
-          name: `${artwork.name} (Die-Cut +${payload.offsetMm}mm)`,
+          name: `${artwork.name} (${modeLabel})`,
           svgPathData: payload.dieCutSvgPathMm,
           xMm: artwork.xMm,
           yMm: artwork.yMm,
@@ -1460,10 +1471,52 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
         });
       }
 
+      // Replace any previous standee base linked to this artwork
+      const retainedShapes = state.shapeItems.filter(
+        (shp) => shp.sourceArtworkId !== artworkId
+      );
+      const createdShapes: ShapeItem[] = [];
+      if (payload.standeeBase && payload.createStandeeBase !== false) {
+        const base = payload.standeeBase;
+        const baseX = roundMm(
+          Math.max(4, artwork.xMm + artwork.widthMm / 2 - base.width_mm / 2),
+          2
+        );
+        const baseY = roundMm(
+          Math.min(
+            Math.max(4, state.paper.heightMm - base.height_mm - 4),
+            artwork.yMm + artwork.heightMm + payload.offsetMm + 12
+          ),
+          2
+        );
+        createdShapes.push({
+          id: generateItemId('base'),
+          kind: 'shape',
+          shapeType: 'path',
+          layerId: 'die_cut',
+          pageId: inheritedPageId,
+          sourceArtworkId: artwork.id,
+          name: `${artwork.name} (ฐานสแตนดี้ ${base.tab_count} ขา)`,
+          svgPathData: base.svg_path_local_mm,
+          baseWidthMm: base.width_mm,
+          baseHeightMm: base.height_mm,
+          xMm: baseX,
+          yMm: baseY,
+          widthMm: base.width_mm,
+          heightMm: base.height_mm,
+          rotationDeg: 0,
+          fill: 'transparent',
+          stroke: '#FF00FF',
+          strokeWidthMm: 0.35,
+          opacity: 1,
+        });
+      }
+
       return {
         past: pushHistory(state.past, captureSnapshot(state)),
         future: [],
         vectorItems: [...retainedVectors, ...newVectors],
+        shapeItems: [...retainedShapes, ...createdShapes],
       };
     }),
 
@@ -1553,6 +1606,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       past: pushHistory(state.past, captureSnapshot(state)),
       future: [],
       vectorItems: state.vectorItems.filter((vec) => vec.sourceArtworkId !== artworkId),
+      shapeItems: state.shapeItems.filter((shp) => shp.sourceArtworkId !== artworkId),
     })),
 
   setLiveTransformOverride: (artworkId, override) =>

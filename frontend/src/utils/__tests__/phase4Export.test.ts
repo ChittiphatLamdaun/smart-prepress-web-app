@@ -90,4 +90,69 @@ describe('Phase 4 prepress export payload & Production Spec store', () => {
       'white_ink_mask',
     ]);
   });
+
+  it('filters layers cleanly for UV Print (.pdf/.ai) and Laser Cut (.dxf) export presets', () => {
+    const art = useCanvasStore.getState().addArtworkItem({
+      name: 'standee.png',
+      dataUrl: 'data:image/png;base64,BBBB',
+      naturalWidthPx: 400,
+      naturalHeightPx: 600,
+      xMm: 20,
+      yMm: 20,
+      widthMm: 50,
+      heightMm: 75,
+    });
+    useCanvasStore.getState().applyAutoTraceResult(art.id, {
+      dieCutSvgPathMm: 'M 0 0 L 50 0 L 50 75 L 0 75 Z',
+      whiteInkSvgPathMm: 'M 1 1 L 49 1 L 49 74 L 1 74 Z',
+      offsetMm: 2.0,
+      chokeMm: -0.2,
+    });
+
+    const canvas = useCanvasStore.getState();
+    const layers = useLayerStore.getState().layers;
+
+    // 1) UV Print (.ai): only registration_mark + print_artwork + white_ink_mask
+    const uvPayload = buildPrepressExportPayload({
+      filename: 'job-uv',
+      format: 'ai',
+      paper: canvas.paper,
+      autoMark: canvas.autoMark,
+      layers,
+      artworkItems: canvas.artworkItems,
+      vectorItems: canvas.vectorItems,
+      selectedLayerIds: ['registration_mark', 'print_artwork', 'white_ink_mask'],
+    });
+    expect(uvPayload.format).toBe('ai');
+    expect(uvPayload.auto_mark.enabled).toBe(true);
+    expect(uvPayload.artwork_items).toHaveLength(1);
+    expect(uvPayload.vector_items.map((v) => v.layer_id)).toEqual(['white_ink_mask']);
+    expect(uvPayload.layers.filter((l) => l.printable).map((l) => l.id).sort()).toEqual([
+      'print_artwork',
+      'registration_mark',
+      'white_ink_mask',
+    ]);
+
+    // 2) Laser / High-Speed Cut (.dxf): only registration_mark + cut layers (no raster PNG upload)
+    const dxfPayload = buildPrepressExportPayload({
+      filename: 'job-cut',
+      format: 'dxf',
+      paper: canvas.paper,
+      autoMark: canvas.autoMark,
+      layers,
+      artworkItems: canvas.artworkItems,
+      vectorItems: canvas.vectorItems,
+      selectedLayerIds: ['registration_mark', 'die_cut', 'kiss_cut', 'crease'],
+    });
+    expect(dxfPayload.format).toBe('dxf');
+    expect(dxfPayload.auto_mark.enabled).toBe(true);
+    expect(dxfPayload.artwork_items).toHaveLength(0);
+    expect(dxfPayload.vector_items.map((v) => v.layer_id)).toEqual(['die_cut']);
+    expect(dxfPayload.layers.filter((l) => l.printable).map((l) => l.id).sort()).toEqual([
+      'crease',
+      'die_cut',
+      'kiss_cut',
+      'registration_mark',
+    ]);
+  });
 });

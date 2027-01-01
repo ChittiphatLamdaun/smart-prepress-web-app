@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 
 from app.schemas.prepress import LayerId, PaperSpec
 
-ExportFormat = Literal["pdf", "svg"]
+ExportFormat = Literal["pdf", "ai", "dxf", "svg"]
 SpecExportFormat = Literal["json", "pdf"]
 ProductType = Literal["Keychain", "Standee", "Sticker", "Custom"]
 

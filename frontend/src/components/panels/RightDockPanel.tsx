@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { Columns2, Layers, Sliders } from 'lucide-react';
 import { cn } from '@/components/ui/cn';
 import { useCanvasStore } from '@/store/useCanvasStore';
-import type { BooleanShapeOp, ImagePipelineAction } from '@/types/prepress';
+import type { BooleanShapeOp, DieCutMode, ImagePipelineAction } from '@/types/prepress';
 import { LayerPanel } from './LayerPanel';
 import { PropertiesPanel } from './PropertiesPanel';
 
@@ -41,7 +41,7 @@ interface RightDockPanelProps {
   onOpenNewSheet: () => void;
   onRemoveBg: () => void;
   onOpenBgRefine: () => void;
-  onAutoTrace: () => void;
+  onAutoTrace: (initialMode?: DieCutMode) => void;
   onOpenTrace: () => void;
   onOpenDuplicate: () => void;
   onBooleanShapes?: (op: BooleanShapeOp) => void;

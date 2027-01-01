@@ -150,6 +150,8 @@ export interface ShapeItem {
   svgPathData?: string;
   baseWidthMm?: number;
   baseHeightMm?: number;
+  /** Optional artwork owner ID (e.g. standee base linked to its standee artwork). */
+  sourceArtworkId?: string;
 }
 
 export interface TextItem {
@@ -316,6 +318,50 @@ export interface RemoveBgApiResponse {
   engine: 'rembg' | 'opencv_fallback' | 'custom';
 }
 
+export type DieCutMode = 'standard' | 'keychain' | 'standee';
+export type KeychainHoleStyle = 'ear' | 'inside';
+export type KeychainHolePosition =
+  | 'top_center'
+  | 'top_left'
+  | 'top_right'
+  | 'left'
+  | 'right'
+  | 'custom';
+export type StandeeBaseShape = 'oval' | 'circle' | 'rounded_rect';
+
+export interface StandeeBaseApiInfo {
+  svg_path_local_mm: string;
+  width_mm: number;
+  height_mm: number;
+  base_shape: StandeeBaseShape;
+  tab_count: 1 | 2;
+  slot_width_mm: number;
+  slot_height_mm: number;
+}
+
+export interface DieCutRequestOptions {
+  offsetMm: number;
+  chokeMm: number;
+  dieCutMode: DieCutMode;
+  holeDiameterMm: number;
+  holeEarBorderMm: number;
+  holeStyle: KeychainHoleStyle;
+  holePosition: KeychainHolePosition;
+  holeXMm: number | null;
+  holeYMm: number | null;
+  standeeTabCount: 1 | 2;
+  standeeTabWidthMm: number;
+  standeeTabHeightMm: number;
+  standeeMaterialThicknessMm: number;
+  standeeSlotToleranceMm: number;
+  standeeTabOffsetXMm: number;
+  standeeTabSpacingMm: number;
+  standeeBaseShape: StandeeBaseShape;
+  standeeBaseWidthMm: number | null;
+  standeeBaseHeightMm: number | null;
+  createStandeeBase: boolean;
+}
+
 export interface AutoTraceApiResponse {
   width_px: number;
   height_px: number;
@@ -323,6 +369,7 @@ export interface AutoTraceApiResponse {
   artwork_height_mm: number;
   offset_mm: number;
   choke_mm: number;
+  die_cut_mode?: DieCutMode;
   die_cut_svg_path_mm: string;
   white_ink_svg_path_mm: string;
   die_cut_bounds_mm: {
@@ -337,6 +384,12 @@ export interface AutoTraceApiResponse {
     max_x_mm: number;
     max_y_mm: number;
   } | null;
+  hole_center_mm?: {
+    x_mm: number;
+    y_mm: number;
+  } | null;
+  standee_tab_centers_x_mm?: number[] | null;
+  standee_base?: StandeeBaseApiInfo | null;
   die_cut_layer_id: 'die_cut';
   white_ink_layer_id: 'white_ink_mask';
 }
@@ -425,7 +478,8 @@ export interface DuplicateSummary {
   sheetUtilizationPct: number;
 }
 
-export type ExportFormat = 'pdf' | 'svg';
+export type ExportFormat = 'pdf' | 'ai' | 'dxf' | 'svg';
+export type ExportPresetId = 'uv_print' | 'laser_cut' | 'all_layers';
 export type SpecExportFormat = 'json' | 'pdf';
 export type ProductType = 'Keychain' | 'Standee' | 'Sticker' | 'Custom';
 
