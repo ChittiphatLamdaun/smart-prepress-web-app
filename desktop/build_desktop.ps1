@@ -110,6 +110,7 @@ $SetupWorkDir = Join-Path $BuildDir "work-setup"
     --distpath $DistDir `
     --specpath $BuildDir `
     --add-data "$ZipPath;." `
+    --add-data "$IconPath;." `
     (Join-Path $DesktopDir "installer_gui.py")
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller setup build failed" }
 

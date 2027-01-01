@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import os
 from pathlib import Path
 import subprocess
@@ -23,6 +24,27 @@ def _get_payload_zip() -> Path:
     if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
         return Path(sys._MEIPASS) / ZIP_PAYLOAD_NAME  # type: ignore[attr-defined]
     return Path(__file__).resolve().parent / "dist" / ZIP_PAYLOAD_NAME
+
+
+def _get_window_icon() -> Path | None:
+    candidates: list[Path] = []
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        candidates.append(Path(sys._MEIPASS) / "smart-prepress.ico")  # type: ignore[attr-defined]
+    candidates.append(Path(__file__).resolve().parent / "assets" / "smart-prepress.ico")
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    return None
+
+
+def _enable_dpi_awareness() -> None:
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
 
 
 def _default_install_dir() -> str:
@@ -101,8 +123,12 @@ class InstallerApp(tk.Tk):
             if auto_update_dir
             else f"ติดตั้ง {APP_NAME} v{VERSION_TEXT}"
         )
-        self.geometry("520x340")
-        self.resizable(False, False)
+        ico = _get_window_icon()
+        if ico is not None:
+            try:
+                self.iconbitmap(str(ico))
+            except Exception:
+                pass
         self.configure(bg="#f8fafc")
 
         self.install_dir_var = tk.StringVar(value=auto_update_dir or _default_install_dir())
@@ -120,13 +146,21 @@ class InstallerApp(tk.Tk):
         self._installing = False
 
         self._build_ui()
+        self.update_idletasks()
+        w = max(540, self.winfo_reqwidth() + 24)
+        h = max(390, self.winfo_reqheight() + 12)
+        x = max(0, (self.winfo_screenwidth() - w) // 2)
+        y = max(0, (self.winfo_screenheight() - h) // 2)
+        self.geometry(f"{w}x{h}+{x}+{y}")
+        self.minsize(w, h)
+        self.resizable(False, False)
+
         if self._auto_update_dir:
             self.after(400, self._start_install)
 
     def _build_ui(self) -> None:
-        header = tk.Frame(self, bg="#0284c7", height=74)
-        header.pack(fill="x")
-        header.pack_propagate(False)
+        header = tk.Frame(self, bg="#0284c7", padx=20, pady=12)
+        header.pack(side="top", fill="x")
 
         tk.Label(
             header,
@@ -134,17 +168,33 @@ class InstallerApp(tk.Tk):
             bg="#0284c7",
             fg="#ffffff",
             font=("Segoe UI", 14, "bold"),
-        ).pack(anchor="w", padx=20, pady=(14, 0))
+        ).pack(anchor="w")
         tk.Label(
             header,
             text=f"เวอร์ชัน {VERSION_TEXT} · ทำงานบนเครื่องผู้ใช้ รองรับทั้งออนไลน์และออฟไลน์",
             bg="#0284c7",
             fg="#e0f2fe",
             font=("Segoe UI", 9),
-        ).pack(anchor="w", padx=20, pady=(2, 0))
+        ).pack(anchor="w", pady=(2, 0))
+
+        # Pack footer BEFORE body so buttons are never clipped at high Windows DPI scaling
+        footer = tk.Frame(self, bg="#f1f5f9")
+        footer.pack(side="bottom", fill="x")
+
+        tk.Frame(footer, bg="#e2e8f0", height=1).pack(side="top", fill="x")
+
+        self.install_btn = ttk.Button(
+            footer,
+            text="ติดตั้งโปรแกรม",
+            command=self._start_install,
+        )
+        self.install_btn.pack(side="right", padx=(8, 18), pady=12)
+
+        self.cancel_btn = ttk.Button(footer, text="ยกเลิก", command=self.destroy)
+        self.cancel_btn.pack(side="right", pady=12)
 
         body = tk.Frame(self, bg="#f8fafc", padx=20, pady=16)
-        body.pack(fill="both", expand=True)
+        body.pack(side="top", fill="both", expand=True)
 
         tk.Label(
             body,
@@ -204,20 +254,6 @@ class InstallerApp(tk.Tk):
             fg="#475569",
             font=("Segoe UI", 8),
         ).pack(anchor="w", pady=(6, 0))
-
-        footer = tk.Frame(self, bg="#f1f5f9", height=52)
-        footer.pack(fill="x", side="bottom")
-        footer.pack_propagate(False)
-
-        self.install_btn = ttk.Button(
-            footer,
-            text="ติดตั้งโปรแกรม",
-            command=self._start_install,
-        )
-        self.install_btn.pack(side="right", padx=(8, 18), pady=12)
-
-        self.cancel_btn = ttk.Button(footer, text="ยกเลิก", command=self.destroy)
-        self.cancel_btn.pack(side="right", pady=12)
 
     def _browse_dir(self) -> None:
         chosen = filedialog.askdirectory(initialdir=self.install_dir_var.get())
@@ -347,6 +383,7 @@ def _parse_update_arg(argv: list[str]) -> str | None:
 
 
 if __name__ == "__main__":
+    _enable_dpi_awareness()
     update_target = _parse_update_arg(sys.argv[1:])
     app = InstallerApp(auto_update_dir=update_target)
     app.mainloop()
