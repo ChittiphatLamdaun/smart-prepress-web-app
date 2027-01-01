@@ -33,6 +33,7 @@ import {
   exportProductionSpecApi,
   quickTraceApi,
   removeBackgroundApi,
+  saveTextFileWithDialog,
   triggerBlobDownload,
   type UpdateCheckResponse,
 } from '@/services/prepressApi';
@@ -92,6 +93,8 @@ export function PrepressWorkspace() {
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResponse | null>(null);
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
   const [isInstallingUpdate, setIsInstallingUpdate] = useState(false);
+  const [openSignal, setOpenSignal] = useState(0);
+  const [importSignal, setImportSignal] = useState(0);
 
   const paper = useCanvasStore((s) => s.paper);
   const autoMark = useCanvasStore((s) => s.autoMark);
@@ -112,6 +115,9 @@ export function PrepressWorkspace() {
   const hydrateRecentProjects = useProjectStore((s) => s.hydrateRecentProjects);
   const createAndOpenProject = useProjectStore((s) => s.createAndOpenProject);
   const saveActiveProject = useProjectStore((s) => s.saveActiveProject);
+  const renameAndBindActiveProjectDiskPath = useProjectStore(
+    (s) => s.renameAndBindActiveProjectDiskPath
+  );
   const importProjectFromJson = useProjectStore((s) => s.importProjectFromJson);
   const exportActiveProjectJson = useProjectStore((s) => s.exportActiveProjectJson);
   const generateNextUntitledName = useProjectStore((s) => s.generateNextUntitledName);
@@ -227,23 +233,135 @@ export function PrepressWorkspace() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  // Ctrl+S / Cmd+S quick save shortcut
+  const handleOpenProjectDialog = useCallback(async (): Promise<boolean> => {
+    const nativeOpen =
+      typeof window !== 'undefined' ? window.pywebview?.api?.open_project_dialog : undefined;
+    if (typeof nativeOpen !== 'function') {
+      return false;
+    }
+
+    try {
+      const res = await nativeOpen();
+      if (res.cancelled) return true;
+      if (!res.opened || !res.content) {
+        showToast(res.error || 'ไม่สามารถเปิดไฟล์โปรเจกต์ได้', 'error');
+        return true;
+      }
+      const imported = await importProjectFromJson(res.content, res.path);
+      setFitSignal((count) => count + 1);
+      showToast(`เปิดไฟล์ "${res.name || imported.name}" เรียบร้อยแล้ว`, 'info');
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'ไม่สามารถเปิดไฟล์โปรเจกต์ได้',
+        'error'
+      );
+    }
+    return true;
+  }, [importProjectFromJson, showToast]);
+
+  const handleManualSave = useCallback(async () => {
+    const projState = useProjectStore.getState();
+    const activeTab = projState.openTabs.find((tab) => tab.id === projState.activeProjectId);
+    const saved = await saveActiveProject();
+    if (!saved) return;
+
+    const boundPath = activeTab?.diskFilePath;
+    const writeDirect =
+      typeof window !== 'undefined' ? window.pywebview?.api?.write_text_file : undefined;
+    if (boundPath && typeof writeDirect === 'function') {
+      const exported = useProjectStore.getState().exportActiveProjectJson();
+      if (exported) {
+        const writeRes = await writeDirect(boundPath, exported.jsonText);
+        if (writeRes.saved) {
+          const basename = boundPath.split(/[\\/]/).pop() || exported.filename;
+          showToast(`บันทึกไฟล์ "${basename}" เรียบร้อยแล้ว`, 'info');
+          return;
+        }
+        showToast(
+          writeRes.error || 'บันทึกลงไฟล์เดิมไม่สำเร็จ (บันทึกในเครื่องเรียบร้อยแล้ว)',
+          'warning'
+        );
+        return;
+      }
+    }
+
+    showToast(`บันทึกเอกสาร "${saved.name}" เรียบร้อยแล้ว`, 'info');
+  }, [saveActiveProject, showToast]);
+
+  const handleSaveAsDocument = useCallback(async () => {
+    const exported = exportActiveProjectJson();
+    if (!exported) return;
+
+    try {
+      const res = await saveTextFileWithDialog(exported.filename, exported.jsonText);
+      if (res.cancelled) return;
+      if (!res.saved) {
+        showToast(res.error || 'ไม่สามารถบันทึกไฟล์ได้', 'error');
+        return;
+      }
+      if (res.method === 'desktop' && res.path) {
+        const basename = res.path.split(/[\\/]/).pop() || exported.filename;
+        const cleanName = basename.replace(/\.prepress\.json$/i, '').replace(/\.json$/i, '');
+        await renameAndBindActiveProjectDiskPath({
+          name: cleanName || undefined,
+          diskFilePath: res.path,
+        });
+        showToast(`บันทึกเป็น "${basename}" เรียบร้อยแล้ว`, 'info');
+      } else {
+        showToast(`ดาวน์โหลด "${exported.filename}" เรียบร้อยแล้ว`, 'info');
+      }
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'ไม่สามารถบันทึกไฟล์ได้',
+        'error'
+      );
+    }
+  }, [exportActiveProjectJson, renameAndBindActiveProjectDiskPath, showToast]);
+
+  // Global File menu keyboard shortcuts (Ctrl+N, Ctrl+O, Ctrl+S, Ctrl+Shift+S, Ctrl+I, Ctrl+E)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      const key = e.key.toLowerCase();
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target !== null &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
+      if (key === 's') {
         e.preventDefault();
         if (useProjectStore.getState().activeProjectId) {
-          void useProjectStore.getState().saveActiveProject().then((saved) => {
-            if (saved) {
-              showToast(`บันทึกเอกสาร "${saved.name}" เรียบร้อยแล้ว`, 'info');
-            }
-          });
+          if (e.shiftKey) {
+            void handleSaveAsDocument();
+          } else {
+            void handleManualSave();
+          }
         }
+        return;
+      }
+
+      if (isTyping || e.altKey) return;
+
+      if (key === 'n') {
+        e.preventDefault();
+        setSheetModalMode('create');
+      } else if (key === 'o') {
+        e.preventDefault();
+        setOpenSignal((count) => count + 1);
+      } else if (key === 'e' && useProjectStore.getState().activeView === 'editor') {
+        e.preventDefault();
+        setIsExportModalOpen(true);
+      } else if (key === 'i' && useProjectStore.getState().activeView === 'editor') {
+        e.preventDefault();
+        setImportSignal((count) => count + 1);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [showToast]);
+  }, [handleManualSave, handleSaveAsDocument]);
 
   // Debounced auto-save to IndexedDB whenever document contents change
   const lastAutoSaveKeyRef = useRef<string>('');
@@ -711,21 +829,6 @@ export function PrepressWorkspace() {
     }
   };
 
-  const handleManualSave = async () => {
-    const saved = await saveActiveProject();
-    if (saved) {
-      showToast(`บันทึกเอกสาร "${saved.name}" เรียบร้อยแล้ว`, 'info');
-    }
-  };
-
-  const handleSaveProjectFile = () => {
-    const exported = exportActiveProjectJson();
-    if (!exported) return;
-    const blob = new Blob([exported.jsonText], { type: 'application/json' });
-    triggerBlobDownload(blob, exported.filename);
-    showToast(`ดาวน์โหลด "${exported.filename}" เรียบร้อยแล้ว`, 'info');
-  };
-
   const handleConfirmExport = async (options: {
     filename: string;
     format: ExportFormat;
@@ -817,7 +920,14 @@ export function PrepressWorkspace() {
         updateAvailableVersion={
           updateInfo?.update_available ? updateInfo.latest_version : null
         }
+        openSignal={openSignal}
+        importSignal={importSignal}
         onCheckUpdate={() => void runUpdateCheck(true)}
+        onNewDocument={() => setSheetModalMode('create')}
+        onOpenDocument={handleOpenProjectDialog}
+        onImportProjectFile={(file) => void handleImportProjectFile(file)}
+        onSaveDocument={() => void handleManualSave()}
+        onSaveAsDocument={() => void handleSaveAsDocument()}
         onUploadFiles={handleUploadFiles}
         onOpenExport={() => setIsExportModalOpen(true)}
         onOpenSpec={() => setIsSpecModalOpen(true)}
@@ -826,7 +936,7 @@ export function PrepressWorkspace() {
       <DocumentTabBar
         onOpenNewDocument={() => setSheetModalMode('create')}
         onSaveProject={() => void handleManualSave()}
-        onSaveProjectFile={handleSaveProjectFile}
+        onSaveProjectFile={() => void handleSaveAsDocument()}
       />
 
       <main className="relative flex min-h-0 flex-1 overflow-hidden">

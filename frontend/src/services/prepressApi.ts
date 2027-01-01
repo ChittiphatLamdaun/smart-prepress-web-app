@@ -32,6 +32,18 @@ declare global {
           filename: string,
           base64Data: string
         ) => Promise<{ saved: boolean; path?: string; cancelled?: boolean; error?: string }>;
+        open_project_dialog?: () => Promise<{
+          opened: boolean;
+          path?: string;
+          name?: string;
+          content?: string;
+          cancelled?: boolean;
+          error?: string;
+        }>;
+        write_text_file?: (
+          path: string,
+          content: string
+        ) => Promise<{ saved: boolean; path?: string; error?: string }>;
         install_update?: (
           downloadUrl: string
         ) => Promise<{ started: boolean; path?: string; error?: string }>;
@@ -601,6 +613,45 @@ function blobToBase64(blob: Blob): Promise<string> {
     reader.onerror = () => reject(new Error('ไม่สามารถอ่านข้อมูลไฟล์เพื่อบันทึกได้'));
     reader.readAsDataURL(blob);
   });
+}
+
+function utf8ToBase64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+export async function saveTextFileWithDialog(
+  filename: string,
+  content: string
+): Promise<{
+  saved: boolean;
+  path?: string;
+  cancelled?: boolean;
+  error?: string;
+  method: 'desktop' | 'browser';
+}> {
+  const saveDialog =
+    typeof window !== 'undefined' ? window.pywebview?.api?.save_file_dialog : undefined;
+  if (typeof saveDialog === 'function') {
+    const res = await saveDialog(filename, utf8ToBase64(content));
+    return { ...res, method: 'desktop' };
+  }
+
+  const blob = new Blob([content], { type: 'application/json;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return { saved: true, method: 'browser' };
 }
 
 export function triggerBlobDownload(blob: Blob, filename: string): void {
