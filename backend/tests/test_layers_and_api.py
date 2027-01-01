@@ -70,7 +70,33 @@ class TestPrepressApiEndpoints:
     def test_health_endpoint(self) -> None:
         response = client.get("/api/v1/health")
         assert response.status_code == 200
-        assert response.json()["status"] == "ok"
+        data = response.json()
+        assert data["status"] == "ok"
+        assert "desktop_mode" in data
+        assert isinstance(data["ai_bg_model_ready"], bool)
+
+    def test_desktop_static_serving_when_env_configured(
+        self, tmp_path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from app.main import create_app
+
+        (tmp_path / "index.html").write_text("<html><body>Desktop Ready</body></html>", encoding="utf-8")
+        (tmp_path / "hello.txt").write_text("static-ok", encoding="utf-8")
+        monkeypatch.setenv("SMART_PREPRESS_STATIC_DIR", str(tmp_path))
+        monkeypatch.setenv("SMART_PREPRESS_DESKTOP", "1")
+
+        desktop_client = TestClient(create_app())
+        r_index = desktop_client.get("/")
+        assert r_index.status_code == 200
+        assert "Desktop Ready" in r_index.text
+
+        r_file = desktop_client.get("/hello.txt")
+        assert r_file.status_code == 200
+        assert r_file.text == "static-ok"
+
+        r_health = desktop_client.get("/api/v1/health")
+        assert r_health.status_code == 200
+        assert r_health.json()["desktop_mode"] is True
 
     def test_presets_endpoint_and_cors_header(self) -> None:
         response = client.get(

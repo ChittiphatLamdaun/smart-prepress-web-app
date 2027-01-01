@@ -5,6 +5,8 @@ from __future__ import annotations
 import base64
 from collections.abc import Callable
 from io import BytesIO
+import os
+from pathlib import Path
 from typing import Any
 
 import cv2
@@ -14,6 +16,23 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from app.schemas.image_pipeline import RemoveBgResponse
 
 _REMBG_SESSION: Any = None
+
+
+def get_u2net_model_dir() -> Path:
+    """Resolve the directory where rembg caches ONNX models (U2NET_HOME or ~/.u2net)."""
+    configured = os.environ.get("U2NET_HOME")
+    if configured and configured.strip():
+        return Path(configured)
+    return Path.home() / ".u2net"
+
+
+def is_ai_bg_model_cached() -> bool:
+    """Return True if the rembg u2net.onnx model file is already cached locally for offline use."""
+    model_path = get_u2net_model_dir() / "u2net.onnx"
+    try:
+        return model_path.is_file() and model_path.stat().st_size > 1_000_000
+    except OSError:
+        return False
 
 
 def decode_image_rgba(image_bytes: bytes) -> tuple[np.ndarray, int, int]:

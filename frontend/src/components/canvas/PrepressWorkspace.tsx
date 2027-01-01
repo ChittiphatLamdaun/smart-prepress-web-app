@@ -41,6 +41,7 @@ import {
 } from '@/store/useProjectStore';
 import { useSpecStore } from '@/store/useSpecStore';
 import { useThemeStore } from '@/store/useThemeStore';
+import { useNetworkStatus } from '@/hooks/useNetworkStatus';
 import type {
   AutoTraceApiResponse,
   BooleanShapeOp,
@@ -110,10 +111,28 @@ export function PrepressWorkspace() {
   const hydrateTheme = useThemeStore((s) => s.hydrateTheme);
 
   const isEditorActive = activeView === 'editor';
+  const { isOnline, aiBgModelReady, refreshHealth } = useNetworkStatus();
+  const prevOnlineRef = useRef<boolean>(true);
 
   const showToast = useCallback((message: string, tone: 'info' | 'warning' | 'error') => {
     setToast({ message, tone });
   }, []);
+
+  // Notify clearly when switching between Online and Offline
+  useEffect(() => {
+    if (prevOnlineRef.current === isOnline) return;
+    prevOnlineRef.current = isOnline;
+    if (!isOnline) {
+      showToast(
+        aiBgModelReady
+          ? 'ไม่มีสัญญาณอินเทอร์เน็ต — ใช้งานโหมดออฟไลน์ได้เต็มรูปแบบ (มีโมเดล AI ในเครื่องแล้ว)'
+          : 'ไม่มีสัญญาณอินเทอร์เน็ต — เครื่องมือหลักใช้แบบออฟไลน์ได้ทั้งหมด (Remove BG จะใช้โหมด OpenCV แทนชั่วคราว)',
+        'warning'
+      );
+    } else {
+      showToast('กลับมาออนไลน์แล้ว — พร้อมใช้งานทุกฟีเจอร์เต็มรูปแบบ', 'info');
+    }
+  }, [isOnline, aiBgModelReady, showToast]);
 
   // Hydrate theme (default Light) and load saved recent documents from IndexedDB on initial mount
   useEffect(() => {
@@ -254,7 +273,15 @@ export function PrepressWorkspace() {
       useProjectStore.getState().markActiveDirty();
       const engineLabel =
         result.engine === 'rembg' ? 'rembg (ONNX)' : 'OpenCV offline fallback';
-      showToast(`ลบพื้นหลังสำเร็จด้วย ${engineLabel}`, 'info');
+      if (result.engine === 'opencv_fallback') {
+        showToast(
+          'ไม่พบสัญญาณอินเทอร์เน็ตหรือโมเดล AI ในเครื่อง — ลบพื้นหลังด้วยโหมดออฟไลน์ OpenCV แทนชั่วคราว (หากต้องการความแม่นยำสูงขึ้น กรุณาต่ออินเทอร์เน็ตเพื่อโหลดโมเดลครั้งแรก)',
+          'warning'
+        );
+      } else {
+        showToast(`ลบพื้นหลังสำเร็จด้วย ${engineLabel}`, 'info');
+        void refreshHealth();
+      }
     } catch (err) {
       showToast(
         err instanceof Error ? err.message : 'เชื่อมต่อ API ลบพื้นหลังไม่สำเร็จ',
@@ -703,6 +730,8 @@ export function PrepressWorkspace() {
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       <TopToolbar
         isEditorActive={isEditorActive}
+        isOnline={isOnline}
+        aiBgModelReady={aiBgModelReady}
         onUploadFiles={handleUploadFiles}
         onOpenExport={() => setIsExportModalOpen(true)}
         onOpenSpec={() => setIsSpecModalOpen(true)}

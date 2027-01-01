@@ -10,6 +10,8 @@ import {
   Sun,
   Undo2,
   Upload,
+  Wifi,
+  WifiOff,
 } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { useCanvasStore } from '@/store/useCanvasStore';
@@ -17,6 +19,8 @@ import { useThemeStore } from '@/store/useThemeStore';
 
 interface TopToolbarProps {
   isEditorActive: boolean;
+  isOnline?: boolean;
+  aiBgModelReady?: boolean | null;
   onUploadFiles: (files: FileList | null) => void;
   onOpenExport: () => void;
   onOpenSpec: () => void;
@@ -24,6 +28,8 @@ interface TopToolbarProps {
 
 export function TopToolbar({
   isEditorActive,
+  isOnline = true,
+  aiBgModelReady = null,
   onUploadFiles,
   onOpenExport,
   onOpenSpec,
@@ -126,8 +132,28 @@ export function TopToolbar({
         </Button>
       </div>
 
-      {/* Right: Theme toggle, Spec & Export */}
+      {/* Right: Connection Status, Theme toggle, Spec & Export */}
       <div className="flex items-center gap-1">
+        <div
+          title={
+            isOnline
+              ? aiBgModelReady === false
+                ? 'ออนไลน์ — ฟีเจอร์ทั้งหมดใช้งานได้เต็มรูปแบบ (กด Remove BG ครั้งแรกจะโหลดโมเดล AI เก็บไว้ใช้แบบออฟไลน์ได้)'
+                : 'ออนไลน์ — พร้อมใช้งานทุกฟีเจอร์ (รวม AI Remove BG ในเครื่อง)'
+              : aiBgModelReady
+                ? 'ออฟไลน์ — ฟีเจอร์ทั้งหมดยังใช้งานได้ครบในเครื่อง (มีโมเดล AI Remove BG แคชไว้แล้ว)'
+                : 'ออฟไลน์ — ไดคัท/Trace/Shaping/Export ใช้งานได้ครบ 100% (Remove BG จะใช้โหมด OpenCV แทนชั่วคราวจนกว่าจะออนไลน์เพื่อโหลดโมเดล AI ครั้งแรก)'
+          }
+          className={`hidden items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium md:inline-flex ${
+            isOnline
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300'
+              : 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-700/70 dark:bg-amber-950/60 dark:text-amber-300'
+          }`}
+        >
+          {isOnline ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
+          <span>{isOnline ? 'ออนไลน์' : 'ออฟไลน์'}</span>
+        </div>
+
         <Button
           size="icon"
           variant="ghost"

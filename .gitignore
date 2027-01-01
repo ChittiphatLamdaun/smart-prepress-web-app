@@ -45,3 +45,9 @@ desktop.ini
 .idea/
 *.swp
 *.swo
+
+# Desktop Build Outputs
+desktop/build/
+desktop/dist/
+desktop/*.spec
+desktop/assets/

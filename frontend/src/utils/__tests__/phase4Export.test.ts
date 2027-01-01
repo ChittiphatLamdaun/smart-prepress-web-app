@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { buildPrepressExportPayload } from '@/services/prepressApi';
+import { buildPrepressExportPayload, getApiBaseUrl } from '@/services/prepressApi';
 import { useCanvasStore } from '@/store/useCanvasStore';
 import { useLayerStore } from '@/store/useLayerStore';
 import { useSpecStore } from '@/store/useSpecStore';
@@ -154,5 +154,21 @@ describe('Phase 4 prepress export payload & Production Spec store', () => {
       'kiss_cut',
       'registration_mark',
     ]);
+  });
+
+  it('resolves same-origin empty API base URL when NEXT_PUBLIC_API_URL is same-origin', () => {
+    const prev = process.env.NEXT_PUBLIC_API_URL;
+    try {
+      process.env.NEXT_PUBLIC_API_URL = 'same-origin';
+      expect(getApiBaseUrl()).toBe('');
+      process.env.NEXT_PUBLIC_API_URL = 'http://127.0.0.1:9999/';
+      expect(getApiBaseUrl()).toBe('http://127.0.0.1:9999');
+    } finally {
+      if (prev === undefined) {
+        delete process.env.NEXT_PUBLIC_API_URL;
+      } else {
+        process.env.NEXT_PUBLIC_API_URL = prev;
+      }
+    }
   });
 });

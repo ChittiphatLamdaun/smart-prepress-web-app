@@ -31,7 +31,7 @@ interface BgRefineModalProps {
     naturalHeightPx: number;
     hasTransparentBg: boolean;
   }) => void;
-  onNotify?: (message: string, tone: 'info' | 'error') => void;
+  onNotify?: (message: string, tone: 'info' | 'warning' | 'error') => void;
 }
 
 const MAX_HISTORY = 25;
@@ -394,7 +394,14 @@ export function BgRefineModal({
         ctx.drawImage(img, 0, 0, workCanvas.width, workCanvas.height);
         pushSnapshot();
       }
-      onNotify?.('ลบพื้นหลังอัตโนมัติสำเร็จ — ใช้แปรงลบ/กู้คืนเพื่อเก็บรายละเอียดต่อได้เลย', 'info');
+      if (result.engine === 'opencv_fallback') {
+        onNotify?.(
+          'ไม่พบสัญญาณอินเทอร์เน็ตหรือโมเดล AI — ลบพื้นหลังด้วยโหมดออฟไลน์ OpenCV แทน (ใช้แปรงลบ/กู้คืนเก็บขอบต่อได้เลย)',
+          'warning'
+        );
+      } else {
+        onNotify?.('ลบพื้นหลังอัตโนมัติสำเร็จ — ใช้แปรงลบ/กู้คืนเพื่อเก็บรายละเอียดต่อได้เลย', 'info');
+      }
     } catch (err) {
       onNotify?.(
         err instanceof Error ? err.message : 'เชื่อมต่อ API ลบพื้นหลังไม่สำเร็จ',
