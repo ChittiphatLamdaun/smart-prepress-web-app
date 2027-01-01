@@ -328,9 +328,10 @@ class TestExportApiEndpoints:
         assert '.ai"' in resp_ai.headers["content-disposition"]
 
     def test_ai_4_layers_with_die_cut_spot_color_and_transparent_clip_group(self) -> None:
-        # Build PNG with transparent border so AI exporter emits a clipping group
+        # Build PNG with transparent border AND inner hole so AI exporter emits a compound clipping mask
         arr = np.zeros((60, 60, 4), dtype=np.uint8)
         arr[10:50, 10:50] = [20, 160, 230, 255]
+        arr[22:38, 22:38] = [0, 0, 0, 0]
         buf = BytesIO()
         Image.fromarray(arr, mode="RGBA").save(buf, format="PNG")
         cutout_url = f"data:image/png;base64,{base64.b64encode(buf.getvalue()).decode('ascii')}"
@@ -370,6 +371,10 @@ class TestExportApiEndpoints:
         assert "(RDG_WHITE)" in ai_text
         assert "0 1 0 0 (CutContour) 0 X" in ai_text
         assert "W n" in ai_text
+        assert "\n*u\n" in ai_text
+        assert "\n*U\n" in ai_text
+        assert "*U\nW n" not in ai_text
+        assert "W n\n*U" in ai_text
         assert "\nh\n" not in ai_text
 
     def test_laser_cut_dxf_exports_upright_mm_marks_and_cut_polylines(self) -> None:

@@ -310,17 +310,16 @@ def _emit_artwork_item(
     data_byte_len = len(data_payload.encode("ascii"))
 
     if clip_contours:
-        lines.append("u")
         lines.append("q")
         if len(clip_contours) > 1:
             lines.append("*u")
-        for poly in clip_contours:
-            _emit_polyline_subpath(lines, poly, closed=True)
-            if len(clip_contours) > 1:
-                lines.append("n")
-        if len(clip_contours) > 1:
+            for poly in clip_contours:
+                _emit_polyline_subpath(lines, poly, closed=True)
+                lines.append("W n")
             lines.append("*U")
-        lines.append("W n")
+        else:
+            _emit_polyline_subpath(lines, clip_contours[0], closed=True)
+            lines.append("W n")
 
     matrix_str = f"[ {_fmt(sx)} 0 0 {_fmt(-sy)} {_fmt(left_pt)} {_fmt(top_pt)} ]"
     lines.append("%AI5_BeginRaster")
@@ -334,7 +333,6 @@ def _emit_artwork_item(
 
     if clip_contours:
         lines.append("Q")
-        lines.append("U")
 
 
 def _emit_vector_item(
