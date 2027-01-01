@@ -2,6 +2,7 @@
 
 import { useRef } from 'react';
 import {
+  ArrowUpCircle,
   ClipboardList,
   Crosshair,
   Download,
@@ -21,6 +22,9 @@ interface TopToolbarProps {
   isEditorActive: boolean;
   isOnline?: boolean;
   aiBgModelReady?: boolean | null;
+  appVersion?: string;
+  updateAvailableVersion?: string | null;
+  onCheckUpdate?: () => void;
   onUploadFiles: (files: FileList | null) => void;
   onOpenExport: () => void;
   onOpenSpec: () => void;
@@ -30,6 +34,9 @@ export function TopToolbar({
   isEditorActive,
   isOnline = true,
   aiBgModelReady = null,
+  appVersion = '1.1.0',
+  updateAvailableVersion = null,
+  onCheckUpdate,
   onUploadFiles,
   onOpenExport,
   onOpenSpec,
@@ -153,6 +160,28 @@ export function TopToolbar({
           {isOnline ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
           <span>{isOnline ? 'ออนไลน์' : 'ออฟไลน์'}</span>
         </div>
+
+        {onCheckUpdate && (
+          <button
+            type="button"
+            onClick={onCheckUpdate}
+            title={
+              updateAvailableVersion
+                ? `พบเวอร์ชันใหม่ v${updateAvailableVersion} คลิกเพื่ออัปเดต`
+                : `เวอร์ชันปัจจุบัน v${appVersion} — คลิกเพื่อตรวจสอบอัปเดต`
+            }
+            className={`hidden items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium transition-colors md:inline-flex ${
+              updateAvailableVersion
+                ? 'border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+            }`}
+          >
+            {updateAvailableVersion && <ArrowUpCircle className="h-3 w-3" />}
+            <span>
+              {updateAvailableVersion ? `อัปเดต v${updateAvailableVersion}` : `v${appVersion}`}
+            </span>
+          </button>
+        )}
 
         <Button
           size="icon"

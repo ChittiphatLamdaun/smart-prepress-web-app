@@ -15,6 +15,7 @@ import {
   type NewSheetSubmitOptions,
 } from '@/components/modals/NewSheetModal';
 import { TraceModal } from '@/components/modals/TraceModal';
+import { UpdateModal } from '@/components/modals/UpdateModal';
 import { RightDockPanel } from '@/components/panels/RightDockPanel';
 import { SHAPING_OPERATIONS } from '@/components/panels/ShapingToolbar';
 import { SpecForm } from '@/components/panels/SpecForm';
@@ -26,12 +27,14 @@ import {
   autoTraceApi,
   booleanShapesApi,
   buildPrepressExportPayload,
+  checkAppUpdateApi,
   duplicateLayoutApi,
   exportPrepressApi,
   exportProductionSpecApi,
   quickTraceApi,
   removeBackgroundApi,
   triggerBlobDownload,
+  type UpdateCheckResponse,
 } from '@/services/prepressApi';
 import { useCanvasStore } from '@/store/useCanvasStore';
 import { useLayerStore } from '@/store/useLayerStore';
@@ -85,6 +88,10 @@ export function PrepressWorkspace() {
   const [isTraceModalOpen, setIsTraceModalOpen] = useState(false);
   const [dieCutModalMode, setDieCutModalMode] = useState<DieCutMode | null>(null);
   const [shapingOp, setShapingOp] = useState<BooleanShapeOp | null>(null);
+  const [isUpdateModalOpen, setIsUpdateModalOpen] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResponse | null>(null);
+  const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
+  const [isInstallingUpdate, setIsInstallingUpdate] = useState(false);
 
   const paper = useCanvasStore((s) => s.paper);
   const autoMark = useCanvasStore((s) => s.autoMark);
@@ -111,11 +118,73 @@ export function PrepressWorkspace() {
   const hydrateTheme = useThemeStore((s) => s.hydrateTheme);
 
   const isEditorActive = activeView === 'editor';
-  const { isOnline, aiBgModelReady, refreshHealth } = useNetworkStatus();
+  const { isOnline, appVersion, aiBgModelReady, refreshHealth } = useNetworkStatus();
   const prevOnlineRef = useRef<boolean>(true);
 
   const showToast = useCallback((message: string, tone: 'info' | 'warning' | 'error') => {
     setToast({ message, tone });
+  }, []);
+
+  const runUpdateCheck = useCallback(async (openModal: boolean) => {
+    if (openModal) {
+      setIsUpdateModalOpen(true);
+    }
+    setIsCheckingUpdate(true);
+    try {
+      const info = await checkAppUpdateApi();
+      setUpdateInfo(info);
+    } catch {
+      if (openModal) {
+        setUpdateInfo({
+          current_version: appVersion,
+          latest_version: null,
+          update_available: false,
+          download_url: null,
+          release_url: 'https://github.com/ChittiphatLamdaun/smart-prepress-web-app/releases',
+          release_notes: '',
+          checked_online: false,
+          message: 'ไม่สามารถเชื่อมต่อเพื่อตรวจสอบอัปเดตได้',
+        });
+      }
+    } finally {
+      setIsCheckingUpdate(false);
+    }
+  }, [appVersion]);
+
+  const handleInstallUpdate = useCallback(async () => {
+    if (!updateInfo) return;
+    const desktopInstall = window.pywebview?.api?.install_update;
+    if (typeof desktopInstall === 'function' && updateInfo.download_url) {
+      setIsInstallingUpdate(true);
+      try {
+        const res = await desktopInstall(updateInfo.download_url);
+        if (!res.started) {
+          showToast(res.error || 'ดาวน์โหลดไฟล์อัปเดตไม่สำเร็จ', 'error');
+        } else {
+          showToast('ดาวน์โหลดอัปเดตสำเร็จ โปรแกรมกำลังปิดเพื่อติดตั้งเวอร์ชันใหม่...', 'info');
+        }
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : 'ไม่สามารถติดตั้งอัปเดตได้',
+          'error'
+        );
+      } finally {
+        setIsInstallingUpdate(false);
+      }
+      return;
+    }
+
+    const fallbackUrl = updateInfo.download_url || updateInfo.release_url;
+    if (fallbackUrl) {
+      window.open(fallbackUrl, '_blank', 'noopener,noreferrer');
+    }
+  }, [updateInfo, showToast]);
+
+  // Silent background check once on startup when online
+  useEffect(() => {
+    if (!isOnline) return;
+    void runUpdateCheck(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Notify clearly when switching between Online and Offline
@@ -732,6 +801,11 @@ export function PrepressWorkspace() {
         isEditorActive={isEditorActive}
         isOnline={isOnline}
         aiBgModelReady={aiBgModelReady}
+        appVersion={appVersion}
+        updateAvailableVersion={
+          updateInfo?.update_available ? updateInfo.latest_version : null
+        }
+        onCheckUpdate={() => void runUpdateCheck(true)}
         onUploadFiles={handleUploadFiles}
         onOpenExport={() => setIsExportModalOpen(true)}
         onOpenSpec={() => setIsSpecModalOpen(true)}
@@ -903,6 +977,17 @@ export function PrepressWorkspace() {
         itemsPerSheet={Math.max(1, artworkItems.length)}
         exportingFormat={specExportingFormat}
         onExportSpec={handleExportSpec}
+      />
+
+      <UpdateModal
+        open={isUpdateModalOpen}
+        appVersion={appVersion}
+        updateInfo={updateInfo}
+        isChecking={isCheckingUpdate}
+        isInstalling={isInstallingUpdate}
+        onClose={() => setIsUpdateModalOpen(false)}
+        onRecheck={() => void runUpdateCheck(true)}
+        onInstall={() => void handleInstallUpdate()}
       />
     </div>
   );

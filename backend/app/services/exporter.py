@@ -633,9 +633,11 @@ def export_prepress_pdf(request: PrepressExportRequest) -> bytes:
 
 
 def export_prepress_ai(request: PrepressExportRequest) -> bytes:
-    """Export an Adobe Illustrator (.ai) PDF-compatible file with OCG layers in exact mm."""
+    """Export a native Adobe Illustrator 8.0 (.ai) file with separate Top-Level Layers & CMYK/Spot colors."""
+    from app.services.ai_exporter import export_prepress_ai_native
+
     ai_request = request.model_copy(update={"format": "ai"})
-    return export_prepress_pdf(ai_request)
+    return export_prepress_ai_native(ai_request)
 
 
 _DXF_LAYER_STYLE: dict[str, tuple[int, str]] = {

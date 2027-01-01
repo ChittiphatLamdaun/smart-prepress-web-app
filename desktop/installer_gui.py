@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 import zipfile
@@ -15,7 +16,7 @@ APP_NAME = "Smart Prepress Studio"
 EXE_NAME = "SmartPrepress.exe"
 ICON_REL_PATH = r"_internal\assets\smart-prepress.ico"
 ZIP_PAYLOAD_NAME = "SmartPrepress-Portable-Windows.zip"
-VERSION_TEXT = "1.0.0"
+VERSION_TEXT = "1.1.0"
 
 
 def _get_payload_zip() -> Path:
@@ -76,23 +77,51 @@ def _write_uninstaller(install_dir: Path, desktop_lnk: Path, start_menu_lnk: Pat
     bat_path.write_text(content, encoding="utf-8")
 
 
+def _stop_running_app() -> None:
+    """Close any running SmartPrepress.exe so upgrade-in-place can overwrite files cleanly."""
+    try:
+        subprocess.run(
+            ["taskkill", "/IM", EXE_NAME, "/F"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        time.sleep(0.8)
+    except OSError:
+        pass
+
+
 class InstallerApp(tk.Tk):
-    def __init__(self) -> None:
+    def __init__(self, auto_update_dir: str | None = None) -> None:
         super().__init__()
-        self.title(f"ติดตั้ง {APP_NAME} v{VERSION_TEXT}")
+        self._auto_update_dir = auto_update_dir
+        self.title(
+            f"อัปเดต {APP_NAME} เป็น v{VERSION_TEXT}"
+            if auto_update_dir
+            else f"ติดตั้ง {APP_NAME} v{VERSION_TEXT}"
+        )
         self.geometry("520x340")
         self.resizable(False, False)
         self.configure(bg="#f8fafc")
 
-        self.install_dir_var = tk.StringVar(value=_default_install_dir())
+        self.install_dir_var = tk.StringVar(value=auto_update_dir or _default_install_dir())
         self.desktop_shortcut_var = tk.BooleanVar(value=True)
         self.start_menu_var = tk.BooleanVar(value=True)
         self.launch_after_var = tk.BooleanVar(value=True)
-        self.status_var = tk.StringVar(value="พร้อมติดตั้งโปรแกรมลงในเครื่องของคุณ (ไม่ต้องใช้สิทธิ์ Admin)")
+        self.status_var = tk.StringVar(
+            value=(
+                "กำลังเตรียมอัปเดตโปรแกรมอัตโนมัติ (ข้อมูลงานและโมเดล AI จะไม่ถูกลบ)"
+                if auto_update_dir
+                else "พร้อมติดตั้งโปรแกรมลงในเครื่องของคุณ (ไม่ต้องใช้สิทธิ์ Admin)"
+            )
+        )
         self._installed_exe: Path | None = None
         self._installing = False
 
         self._build_ui()
+        if self._auto_update_dir:
+            self.after(400, self._start_install)
 
     def _build_ui(self) -> None:
         header = tk.Frame(self, bg="#0284c7", height=74)
@@ -232,7 +261,9 @@ class InstallerApp(tk.Tk):
 
     def _run_extract(self, payload: Path, target_dir: Path) -> None:
         try:
-            self._set_status("กำลังเตรียมโฟลเดอร์ติดตั้ง...", 3)
+            self._set_status("กำลังปิดโปรแกรมเดิมและเตรียมโฟลเดอร์ติดตั้ง...", 3)
+            # Never touch %LOCALAPPDATA%\SmartPrepressData so projects & AI models survive upgrades
+            _stop_running_app()
             target_dir.mkdir(parents=True, exist_ok=True)
 
             with zipfile.ZipFile(payload, "r") as zf:
@@ -287,6 +318,10 @@ class InstallerApp(tk.Tk):
                 self.status_var.set("ติดตั้งเสร็จสมบูรณ์! พร้อมใช้งานจากไอคอนหน้า Desktop ได้เลย")
                 self.install_btn.configure(text="เสร็จสิ้น", state="normal")
                 self.cancel_btn.configure(text="ปิด", state="normal")
+                if self._auto_update_dir and self._installed_exe and self._installed_exe.is_file():
+                    self.status_var.set(f"อัปเดตเป็น v{VERSION_TEXT} สำเร็จ! กำลังเปิดโปรแกรม...")
+                    subprocess.Popen([str(self._installed_exe)], cwd=str(self._installed_exe.parent))
+                    self.after(900, self.destroy)
 
             self.after(0, _done)
         except Exception as exc:
@@ -302,6 +337,16 @@ class InstallerApp(tk.Tk):
             self.after(0, _failed)
 
 
+def _parse_update_arg(argv: list[str]) -> str | None:
+    for idx, arg in enumerate(argv):
+        if arg == "--update" and idx + 1 < len(argv):
+            candidate = argv[idx + 1].strip()
+            if candidate:
+                return candidate
+    return None
+
+
 if __name__ == "__main__":
-    app = InstallerApp()
+    update_target = _parse_update_arg(sys.argv[1:])
+    app = InstallerApp(auto_update_dir=update_target)
     app.mainloop()

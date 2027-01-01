@@ -32,9 +32,23 @@ declare global {
           filename: string,
           base64Data: string
         ) => Promise<{ saved: boolean; path?: string; cancelled?: boolean; error?: string }>;
+        install_update?: (
+          downloadUrl: string
+        ) => Promise<{ started: boolean; path?: string; error?: string }>;
       };
     };
   }
+}
+
+export interface UpdateCheckResponse {
+  current_version: string;
+  latest_version: string | null;
+  update_available: boolean;
+  download_url: string | null;
+  release_url: string;
+  release_notes: string;
+  checked_online: boolean;
+  message: string;
 }
 
 export interface SystemHealthResponse {
@@ -73,6 +87,17 @@ export async function fetchSystemHealthApi(): Promise<SystemHealthResponse> {
     throw new Error('ไม่สามารถตรวจสอบสถานะ Backend ได้');
   }
   return (await response.json()) as SystemHealthResponse;
+}
+
+export async function checkAppUpdateApi(): Promise<UpdateCheckResponse> {
+  const response = await fetch(`${getApiBaseUrl()}/api/v1/update/check`, {
+    method: 'GET',
+    cache: 'no-store',
+  });
+  if (!response.ok) {
+    throw new Error('ไม่สามารถตรวจสอบอัปเดตจาก GitHub Releases ได้');
+  }
+  return (await response.json()) as UpdateCheckResponse;
 }
 
 /**

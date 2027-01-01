@@ -8,10 +8,13 @@ import os
 from pathlib import Path
 import shutil
 import socket
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 PREFERRED_PORT = 18420
@@ -151,6 +154,62 @@ class DesktopBridge:
             return {"saved": True, "path": target}
         except Exception as exc:
             return {"saved": False, "error": str(exc)}
+
+    def install_update(self, download_url: str) -> dict:
+        """Download a verified GitHub Release Setup.exe and launch unattended upgrade-in-place."""
+        try:
+            parsed = urllib.parse.urlparse(download_url.strip())
+            host = (parsed.hostname or "").lower()
+            allowed_host = (
+                host == "github.com"
+                or host.endswith(".github.com")
+                or host == "githubusercontent.com"
+                or host.endswith(".githubusercontent.com")
+            )
+            if parsed.scheme != "https" or not allowed_host:
+                return {
+                    "started": False,
+                    "error": "ลิงก์ดาวน์โหลดอัปเดตต้องมาจาก GitHub (HTTPS) เท่านั้น",
+                }
+
+            temp_dir = Path(tempfile.gettempdir())
+            updater_path = temp_dir / "SmartPrepress-Setup-Update.exe"
+            req = urllib.request.Request(
+                download_url,
+                headers={"User-Agent": "SmartPrepress-Updater"},
+                method="GET",
+            )
+            with urllib.request.urlopen(req, timeout=180) as resp, open(updater_path, "wb") as out:
+                while True:
+                    chunk = resp.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+
+            target_dir = str(_get_exe_dir())
+            creationflags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
+                subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+            )
+            subprocess.Popen(
+                [str(updater_path), "--update", target_dir],
+                close_fds=True,
+                creationflags=creationflags,
+            )
+
+            # Close current window shortly so the updater can replace SmartPrepress.exe cleanly
+            if self._window is not None:
+                def _close_later() -> None:
+                    time.sleep(0.4)
+                    try:
+                        self._window.destroy()
+                    except Exception:
+                        pass
+
+                threading.Thread(target=_close_later, daemon=True).start()
+
+            return {"started": True, "path": str(updater_path)}
+        except Exception as exc:
+            return {"started": False, "error": str(exc)}
 
 
 def _show_error_box(message: str) -> None:

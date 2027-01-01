@@ -6,6 +6,7 @@ import { fetchSystemHealthApi } from '@/services/prepressApi';
 export interface NetworkStatusState {
   isOnline: boolean;
   desktopMode: boolean;
+  appVersion: string;
   aiBgModelReady: boolean | null;
   refreshHealth: () => Promise<void>;
 }
@@ -17,12 +18,16 @@ export interface NetworkStatusState {
 export function useNetworkStatus(): NetworkStatusState {
   const [isOnline, setIsOnline] = useState<boolean>(true);
   const [desktopMode, setDesktopMode] = useState<boolean>(false);
+  const [appVersion, setAppVersion] = useState<string>('1.1.0');
   const [aiBgModelReady, setAiBgModelReady] = useState<boolean | null>(null);
 
   const refreshHealth = useCallback(async () => {
     try {
       const health = await fetchSystemHealthApi();
       setDesktopMode(Boolean(health.desktop_mode));
+      if (typeof health.version === 'string' && health.version.trim().length > 0) {
+        setAppVersion(health.version.trim());
+      }
       if (typeof health.ai_bg_model_ready === 'boolean') {
         setAiBgModelReady(health.ai_bg_model_ready);
       }
@@ -54,5 +59,5 @@ export function useNetworkStatus(): NetworkStatusState {
     };
   }, [refreshHealth]);
 
-  return { isOnline, desktopMode, aiBgModelReady, refreshHealth };
+  return { isOnline, desktopMode, appVersion, aiBgModelReady, refreshHealth };
 }

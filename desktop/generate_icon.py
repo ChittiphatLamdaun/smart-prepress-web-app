@@ -41,18 +41,22 @@ def generate_icons() -> tuple[Path, Path]:
         fill=(2, 132, 199, 255),
     )
 
-    # Subtle top sheen highlight
-    draw.rounded_rectangle(
+    # Subtle top sheen highlight blended via alpha_composite so alpha is preserved
+    sheen_overlay = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    sheen_draw = ImageDraw.Draw(sheen_overlay)
+    sheen_draw.rounded_rectangle(
         [pad + 18, pad + 18, size - pad - 18, size // 2 + 12],
         radius=radius - 18,
-        fill=(56, 189, 248, 46),
+        fill=(125, 211, 252, 54),
     )
+    img = Image.alpha_composite(img, sheen_overlay)
+    draw = ImageDraw.Draw(img)
 
     # Subtle inner border
     draw.rounded_rectangle(
         [pad + 6, pad + 6, size - pad - 6, size - pad - 6],
         radius=radius - 6,
-        outline=(186, 230, 253, 140),
+        outline=(186, 230, 253, 180),
         width=6,
     )
 
