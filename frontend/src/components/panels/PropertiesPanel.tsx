@@ -61,6 +61,7 @@ import type {
   ShapeShadowPreset,
 } from '@/types/prepress';
 import { calculateRegistrationMarks } from '@/utils/registrationMarks';
+import { IMAGE_PIPELINE_ACTION_LABELS } from '@/utils/artworkTaskManager';
 import { isClosedBooleanShape } from '@/utils/shapeGeometry';
 import { mmToPx, PRINT_DPI } from '@/utils/units';
 import { ColorPalettePopover } from './ColorPalettePopover';
@@ -78,7 +79,8 @@ interface PropertiesPanelProps {
   onBooleanShapes?: (op: BooleanShapeOp) => void;
   shapingOp?: BooleanShapeOp | null;
   onOpenSelectionPane?: () => void;
-  processingAction: ImagePipelineAction | null;
+  processingByArtworkId: Record<string, ImagePipelineAction>;
+  onCancelArtworkTask?: (artworkId: string) => void;
 }
 
 const INPUT_CLASS =
@@ -100,7 +102,8 @@ export function PropertiesPanel({
   onBooleanShapes,
   shapingOp = null,
   onOpenSelectionPane,
-  processingAction,
+  processingByArtworkId,
+  onCancelArtworkTask,
 }: PropertiesPanelProps) {
   const [openStyleDrawer, setOpenStyleDrawer] = useState<'fill' | 'outline' | 'effects' | null>(null);
 
@@ -171,6 +174,9 @@ export function PropertiesPanel({
     () => (!isMultiSelected ? artworkItems.find((item) => item.id === selectedItemId) ?? null : null),
     [isMultiSelected, artworkItems, selectedItemId]
   );
+  const processingAction: ImagePipelineAction | null = selectedArtwork
+    ? (processingByArtworkId[selectedArtwork.id] ?? null)
+    : null;
   const selectedShape = useMemo(
     () => (!isMultiSelected ? shapeItems.find((item) => item.id === selectedItemId) ?? null : null),
     [isMultiSelected, shapeItems, selectedItemId]
@@ -905,6 +911,22 @@ export function PropertiesPanel({
             </div>
 
             <div className="space-y-2 border-t border-slate-200 pt-2 dark:border-slate-800">
+              {processingAction !== null && onCancelArtworkTask && (
+                <div className="flex items-center justify-between gap-2 rounded-md border border-sky-200 bg-sky-50 px-2 py-1.5 text-[10px] text-sky-800 dark:border-sky-800/70 dark:bg-sky-950/50 dark:text-sky-200">
+                  <span className="flex items-center gap-1.5 font-medium">
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    กำลังทำงาน: {IMAGE_PIPELINE_ACTION_LABELS[processingAction]}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onCancelArtworkTask(selectedArtwork.id)}
+                    className="rounded border border-sky-300 bg-white px-1.5 py-0.5 text-[10px] font-medium text-sky-700 hover:bg-rose-50 hover:border-rose-300 hover:text-rose-700 dark:border-sky-700 dark:bg-slate-900 dark:text-sky-200 dark:hover:bg-rose-950 dark:hover:text-rose-300"
+                  >
+                    ยกเลิก
+                  </button>
+                </div>
+              )}
+
               {/* Auto Die-Cut paired directly with Die-Cut Offset (mm) */}
               <div className="space-y-1.5 rounded-md border border-sky-200/80 bg-white p-2 dark:border-sky-800/60 dark:bg-slate-900/70">
                 <label className="flex items-center justify-between gap-2">

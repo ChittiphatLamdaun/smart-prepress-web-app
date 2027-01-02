@@ -172,7 +172,10 @@ function resolveUploadFilename(originalName: string, blob: Blob): string {
   return originalName;
 }
 
-export async function removeBackgroundApi(item: ArtworkItem): Promise<RemoveBgApiResponse> {
+export async function removeBackgroundApi(
+  item: ArtworkItem,
+  signal?: AbortSignal
+): Promise<RemoveBgApiResponse> {
   const blob = dataUrlToBlob(getRasterSourceDataUrl(item));
   const formData = new FormData();
   formData.append('file', blob, resolveUploadFilename(item.name, blob));
@@ -180,6 +183,7 @@ export async function removeBackgroundApi(item: ArtworkItem): Promise<RemoveBgAp
   const response = await fetch(`${getApiBaseUrl()}/api/v1/image/remove-bg`, {
     method: 'POST',
     body: formData,
+    signal,
   });
 
   if (!response.ok) {
@@ -212,7 +216,8 @@ export interface AutoTraceParams {
 
 export async function autoTraceApi(
   item: ArtworkItem,
-  params: AutoTraceParams
+  params: AutoTraceParams,
+  signal?: AbortSignal
 ): Promise<AutoTraceApiResponse> {
   const blob = dataUrlToBlob(getRasterSourceDataUrl(item));
   const formData = new FormData();
@@ -276,6 +281,7 @@ export async function autoTraceApi(
   const response = await fetch(`${getApiBaseUrl()}/api/v1/image/auto-trace`, {
     method: 'POST',
     body: formData,
+    signal,
   });
 
   if (!response.ok) {
@@ -295,7 +301,8 @@ export async function quickTraceApi(
     sharpness?: number;
     removeBackground?: boolean;
     maxColors?: number | null;
-  } = {}
+  } = {},
+  signal?: AbortSignal
 ): Promise<QuickTraceApiResponse> {
   const blob = dataUrlToBlob(getRasterSourceDataUrl(item));
   const formData = new FormData();
@@ -318,6 +325,7 @@ export async function quickTraceApi(
   const response = await fetch(`${getApiBaseUrl()}/api/v1/image/quick-trace`, {
     method: 'POST',
     body: formData,
+    signal,
   });
 
   if (!response.ok) {

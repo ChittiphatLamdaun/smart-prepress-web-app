@@ -46,7 +46,8 @@ interface RightDockPanelProps {
   onOpenDuplicate: () => void;
   onBooleanShapes?: (op: BooleanShapeOp) => void;
   shapingOp?: BooleanShapeOp | null;
-  processingAction: ImagePipelineAction | null;
+  processingByArtworkId: Record<string, ImagePipelineAction>;
+  onCancelArtworkTask?: (artworkId: string) => void;
   onNotifyColor?: (msg: string) => void;
 }
 
@@ -59,7 +60,8 @@ export function RightDockPanel({
   onOpenDuplicate,
   onBooleanShapes,
   shapingOp = null,
-  processingAction,
+  processingByArtworkId,
+  onCancelArtworkTask,
   onNotifyColor,
 }: RightDockPanelProps) {
   // Default to Properties Only per user preference
@@ -98,7 +100,8 @@ export function RightDockPanel({
               onOpenSelectionPane={() =>
                 setDockMode((prev) => (prev === 'layers' ? 'properties' : 'layers'))
               }
-              processingAction={processingAction}
+              processingByArtworkId={processingByArtworkId}
+              onCancelArtworkTask={onCancelArtworkTask}
             />
           </div>
         )}
