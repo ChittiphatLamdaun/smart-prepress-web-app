@@ -28,11 +28,13 @@ jobs:
           pip install -r backend/requirements.txt
 
       - name: Install Thai Unicode font for PDF rendering tests
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-thai-tlwg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-tlwg-garuda-ttf fonts-thai-tlwg
 
       - name: Run pytest
         working-directory: backend
-        run: pytest -v
+        run: |
+          python -c "from app.services.exporter import _resolve_unicode_font; print('Resolved PDF font:', _resolve_unicode_font())"
+          pytest -v
 
   frontend-checks:
     name: Frontend Checks (typecheck / test / build)

@@ -875,23 +875,39 @@ def export_production_spec_json(request: ProductionSpecRequest) -> bytes:
 
 def _resolve_unicode_font() -> tuple[str, str | None]:
     """Use a Thai/Unicode font across Windows, Linux CI, and macOS when available."""
-    candidates = [
+    explicit_candidates = [
         # Windows
         Path("C:/Windows/Fonts/tahoma.ttf"),
         Path("C:/Windows/Fonts/arialuni.ttf"),
-        # Linux (Ubuntu / Debian fonts-thai-tlwg & Noto)
-        Path("/usr/share/fonts/truetype/tlwg/Garuda.ttf"),
-        Path("/usr/share/fonts/truetype/tlwg/Waree.ttf"),
-        Path("/usr/share/fonts/truetype/tlwg/Loma.ttf"),
-        Path("/usr/share/fonts/truetype/noto/NotoSansThai-Regular.ttf"),
-        Path("/usr/share/fonts/opentype/noto/NotoSansThai-Regular.ttf"),
         # macOS
         Path("/System/Library/Fonts/Supplemental/Tahoma.ttf"),
         Path("/System/Library/Fonts/Thonburi.ttc"),
     ]
-    for path in candidates:
+    for path in explicit_candidates:
         if path.exists():
             return ("spec_unicode", str(path))
+
+    # Linux (Ubuntu/Debian fonts-tlwg-* / fonts-thai-tlwg / Noto may live in truetype/ or opentype/ as .ttf/.otf)
+    linux_fonts_root = Path("/usr/share/fonts")
+    if linux_fonts_root.is_dir():
+        keywords = ("garuda", "waree", "loma", "notosansthai", "tlwg")
+        matches: list[Path] = []
+        for pattern in ("*.ttf", "*.otf"):
+            for font_path in linux_fonts_root.rglob(pattern):
+                lower_name = font_path.name.lower()
+                if any(kw in lower_name for kw in keywords):
+                    matches.append(font_path)
+        if matches:
+            # Prefer regular (non-bold, non-oblique, non-italic) font files first
+            def _sort_key(p: Path) -> tuple[int, int, str]:
+                n = p.name.lower()
+                is_styled = any(s in n for s in ("bold", "oblique", "italic"))
+                kw_rank = next((i for i, kw in enumerate(keywords) if kw in n), len(keywords))
+                return (1 if is_styled else 0, kw_rank, n)
+
+            matches.sort(key=_sort_key)
+            return ("spec_unicode", str(matches[0]))
+
     return ("helv", None)
 
 
