@@ -18,7 +18,7 @@ export interface NetworkStatusState {
 export function useNetworkStatus(): NetworkStatusState {
   const [isOnline, setIsOnline] = useState<boolean>(true);
   const [desktopMode, setDesktopMode] = useState<boolean>(false);
-  const [appVersion, setAppVersion] = useState<string>('1.1.0');
+  const [appVersion, setAppVersion] = useState<string>('1.1.1');
   const [aiBgModelReady, setAiBgModelReady] = useState<boolean | null>(null);
 
   const refreshHealth = useCallback(async () => {

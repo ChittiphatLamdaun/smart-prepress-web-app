@@ -15,7 +15,9 @@ _SPEC.loader.exec_module(sync_version)
 
 
 def test_read_config_version_reads_repo_default() -> None:
-    assert sync_version.read_config_version() == "1.1.0"
+    from app.core.config import settings
+
+    assert sync_version.read_config_version() == settings.APP_VERSION
 
 
 @pytest.mark.parametrize(

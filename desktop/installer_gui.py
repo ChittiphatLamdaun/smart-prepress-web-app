@@ -17,7 +17,7 @@ APP_NAME = "Smart Prepress Studio"
 EXE_NAME = "SmartPrepress.exe"
 ICON_REL_PATH = r"_internal\assets\smart-prepress.ico"
 ZIP_PAYLOAD_NAME = "SmartPrepress-Portable-Windows.zip"
-VERSION_TEXT = "1.1.0"
+VERSION_TEXT = "1.1.1"
 
 
 def _get_payload_zip() -> Path:
