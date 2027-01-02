@@ -2,7 +2,7 @@
 
 import dynamic from 'next/dynamic';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, X } from 'lucide-react';
+import { AlertTriangle, Loader2, X } from 'lucide-react';
 import { BgRefineModal } from '@/components/modals/BgRefineModal';
 import { DieCutModal } from '@/components/modals/DieCutModal';
 import {
@@ -57,6 +57,11 @@ import type {
   SpecExportFormat,
   TraceRequestOptions,
 } from '@/types/prepress';
+import {
+  findOrphanedTaskArtworkIds,
+  IMAGE_PIPELINE_ACTION_LABELS,
+  isAbortError,
+} from '@/utils/artworkTaskManager';
 import { loadArtworkFile } from '@/utils/imageUpload';
 import { isClosedBooleanShape, shapeItemToWorldSvgPathMm } from '@/utils/shapeGeometry';
 
@@ -77,7 +82,11 @@ interface ToastState {
 export function PrepressWorkspace() {
   const [fitSignal, setFitSignal] = useState(0);
   const [toast, setToast] = useState<ToastState | null>(null);
-  const [processingAction, setProcessingAction] = useState<ImagePipelineAction | null>(null);
+  const [processingByArtworkId, setProcessingByArtworkId] = useState<
+    Record<string, ImagePipelineAction>
+  >({});
+  const taskControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const [modalArtworkId, setModalArtworkId] = useState<string | null>(null);
   const [isDuplicateModalOpen, setIsDuplicateModalOpen] = useState(false);
   const [isDuplicating, setIsDuplicating] = useState(false);
   const [sheetModalMode, setSheetModalMode] = useState<'create' | 'resize' | null>(null);
@@ -129,6 +138,78 @@ export function PrepressWorkspace() {
 
   const showToast = useCallback((message: string, tone: 'info' | 'warning' | 'error') => {
     setToast({ message, tone });
+  }, []);
+
+  const startArtworkTask = useCallback(
+    (artworkId: string, action: ImagePipelineAction): AbortController => {
+      const existing = taskControllersRef.current.get(artworkId);
+      if (existing) {
+        existing.abort();
+      }
+      const controller = new AbortController();
+      taskControllersRef.current.set(artworkId, controller);
+      setProcessingByArtworkId((prev) => ({ ...prev, [artworkId]: action }));
+      return controller;
+    },
+    []
+  );
+
+  const finishArtworkTask = useCallback((artworkId: string, controller: AbortController) => {
+    if (taskControllersRef.current.get(artworkId) !== controller) {
+      return;
+    }
+    taskControllersRef.current.delete(artworkId);
+    setProcessingByArtworkId((prev) => {
+      if (!(artworkId in prev)) return prev;
+      const next = { ...prev };
+      delete next[artworkId];
+      return next;
+    });
+  }, []);
+
+  const cancelArtworkTask = useCallback(
+    (artworkId: string, silent = false) => {
+      const controller = taskControllersRef.current.get(artworkId);
+      if (controller) {
+        controller.abort();
+        taskControllersRef.current.delete(artworkId);
+      }
+      setProcessingByArtworkId((prev) => {
+        if (!(artworkId in prev)) return prev;
+        const next = { ...prev };
+        delete next[artworkId];
+        return next;
+      });
+      if (!silent) {
+        showToast('ยกเลิกงานที่กำลังทำอยู่เรียบร้อยแล้ว', 'info');
+      }
+    },
+    [showToast]
+  );
+
+  // Auto-cancel in-flight background tasks immediately when their artwork is deleted
+  useEffect(() => {
+    const orphaned = findOrphanedTaskArtworkIds(
+      taskControllersRef.current.keys(),
+      artworkItems.map((item) => item.id)
+    );
+    if (orphaned.length === 0) return;
+
+    for (const id of orphaned) {
+      cancelArtworkTask(id, true);
+    }
+    showToast('ยกเลิกการทำงานของรูปที่ถูกลบแล้ว', 'info');
+  }, [artworkItems, cancelArtworkTask, showToast]);
+
+  // Abort all running requests on unmount
+  useEffect(() => {
+    const controllers = taskControllersRef.current;
+    return () => {
+      for (const ctrl of controllers.values()) {
+        ctrl.abort();
+      }
+      controllers.clear();
+    };
   }, []);
 
   const runUpdateCheck = useCallback(async (openModal: boolean) => {
@@ -407,6 +488,25 @@ export function PrepressWorkspace() {
     [artworkItems, selectedItemId]
   );
 
+  const modalArtwork = useMemo(() => {
+    if (modalArtworkId) {
+      const match = artworkItems.find((item) => item.id === modalArtworkId);
+      if (match) return match;
+    }
+    return selectedArtwork;
+  }, [artworkItems, modalArtworkId, selectedArtwork]);
+
+  const activeBackgroundTasks = useMemo(() => {
+    const entries = Object.entries(processingByArtworkId);
+    if (entries.length === 0) return [];
+    const byId = new Map(artworkItems.map((item) => [item.id, item]));
+    return entries.map(([artworkId, action]) => ({
+      artworkId,
+      action,
+      artworkName: byId.get(artworkId)?.name ?? artworkId,
+    }));
+  }, [artworkItems, processingByArtworkId]);
+
   const selectedDieCutPath = useMemo(() => {
     if (!selectedArtwork) return undefined;
     return vectorItems.find(
@@ -459,11 +559,29 @@ export function PrepressWorkspace() {
       showToast('กรุณาเลือกรูปภาพบนกระดานก่อนลบพื้นหลัง', 'error');
       return;
     }
+    if (processingByArtworkId[artwork.id]) {
+      return;
+    }
 
-    setProcessingAction('remove-bg');
+    if (aiBgModelReady === false && isOnline) {
+      showToast(
+        'กำลังดาวน์โหลดโมเดล AI ลบพื้นหลังครั้งแรก (~176 MB) — ครั้งถัดไปจะเร็วขึ้นและใช้แบบออฟไลน์ได้ทันที',
+        'info'
+      );
+    }
+
+    const targetId = artwork.id;
+    const targetName = artwork.name;
+    const controller = startArtworkTask(targetId, 'remove-bg');
     try {
-      const result = await removeBackgroundApi(artwork);
-      useCanvasStore.getState().replaceArtworkImage(artwork.id, {
+      const result = await removeBackgroundApi(artwork, controller.signal);
+      const stillExists = useCanvasStore
+        .getState()
+        .artworkItems.some((item) => item.id === targetId);
+      if (controller.signal.aborted || !stillExists) {
+        return;
+      }
+      useCanvasStore.getState().replaceArtworkImage(targetId, {
         dataUrl: result.data_url,
         naturalWidthPx: result.width_px,
         naturalHeightPx: result.height_px,
@@ -474,20 +592,23 @@ export function PrepressWorkspace() {
         result.engine === 'rembg' ? 'rembg (ONNX)' : 'OpenCV offline fallback';
       if (result.engine === 'opencv_fallback') {
         showToast(
-          'ไม่พบสัญญาณอินเทอร์เน็ตหรือโมเดล AI ในเครื่อง — ลบพื้นหลังด้วยโหมดออฟไลน์ OpenCV แทนชั่วคราว (หากต้องการความแม่นยำสูงขึ้น กรุณาต่ออินเทอร์เน็ตเพื่อโหลดโมเดลครั้งแรก)',
+          `ลบพื้นหลัง "${targetName}" ด้วยโหมดออฟไลน์ OpenCV แทนชั่วคราว (หากต้องการความแม่นยำสูงขึ้น กรุณาต่ออินเทอร์เน็ตเพื่อโหลดโมเดลครั้งแรก)`,
           'warning'
         );
       } else {
-        showToast(`ลบพื้นหลังสำเร็จด้วย ${engineLabel}`, 'info');
+        showToast(`ลบพื้นหลัง "${targetName}" สำเร็จด้วย ${engineLabel}`, 'info');
         void refreshHealth();
       }
     } catch (err) {
+      if (controller.signal.aborted || isAbortError(err)) {
+        return;
+      }
       showToast(
         err instanceof Error ? err.message : 'เชื่อมต่อ API ลบพื้นหลังไม่สำเร็จ',
         'error'
       );
     } finally {
-      setProcessingAction(null);
+      finishArtworkTask(targetId, controller);
     }
   };
 
@@ -497,6 +618,7 @@ export function PrepressWorkspace() {
       showToast('กรุณาเลือกรูปภาพบนกระดานก่อนสั่ง Auto Die-Cut', 'error');
       return;
     }
+    setModalArtworkId(artwork.id);
     setDieCutModalMode(initialMode);
   };
 
@@ -504,17 +626,33 @@ export function PrepressWorkspace() {
     options: DieCutRequestOptions,
     precomputed?: AutoTraceApiResponse
   ) => {
-    const artwork = getSelectedArtwork();
+    const artwork =
+      (modalArtworkId
+        ? useCanvasStore.getState().artworkItems.find((item) => item.id === modalArtworkId)
+        : null) ?? getSelectedArtwork();
     if (!artwork) {
       showToast('กรุณาเลือกรูปภาพบนกระดานก่อนสั่ง Auto Die-Cut', 'error');
       return;
     }
+    if (processingByArtworkId[artwork.id]) {
+      return;
+    }
 
-    setProcessingAction('auto-trace');
+    const targetId = artwork.id;
+    const targetName = artwork.name;
+    // Close modal immediately so the user can select & process other images in parallel
+    setDieCutModalMode(null);
+    const controller = startArtworkTask(targetId, 'auto-trace');
     try {
-      const result = precomputed ?? (await autoTraceApi(artwork, options));
+      const result = precomputed ?? (await autoTraceApi(artwork, options, controller.signal));
+      const stillExists = useCanvasStore
+        .getState()
+        .artworkItems.some((item) => item.id === targetId);
+      if (controller.signal.aborted || !stillExists) {
+        return;
+      }
       useCanvasStore.getState().setDieCutOffsetMm(options.offsetMm);
-      useCanvasStore.getState().applyAutoTraceResult(artwork.id, {
+      useCanvasStore.getState().applyAutoTraceResult(targetId, {
         dieCutSvgPathMm: result.die_cut_svg_path_mm,
         whiteInkSvgPathMm: result.white_ink_svg_path_mm,
         offsetMm: result.offset_mm,
@@ -524,11 +662,10 @@ export function PrepressWorkspace() {
         createStandeeBase: options.createStandeeBase,
       });
       useProjectStore.getState().markActiveDirty();
-      setDieCutModalMode(null);
 
       if (options.dieCutMode === 'keychain') {
         showToast(
-          `สร้างเส้น Die-Cut พวงกุญแจ (รู Ø${options.holeDiameterMm.toFixed(1)} mm · Offset +${result.offset_mm} mm) สำเร็จ`,
+          `สร้างเส้น Die-Cut พวงกุญแจ "${targetName}" (รู Ø${options.holeDiameterMm.toFixed(1)} mm · Offset +${result.offset_mm} mm) สำเร็จ`,
           'info'
         );
       } else if (options.dieCutMode === 'standee') {
@@ -537,22 +674,25 @@ export function PrepressWorkspace() {
             ? ` + ฐาน ${result.standee_base.width_mm} × ${result.standee_base.height_mm} mm`
             : '';
         showToast(
-          `สร้างเส้น Die-Cut สแตนดี้ ${options.standeeTabCount} ขา${baseText} สำเร็จ`,
+          `สร้างเส้น Die-Cut สแตนดี้ "${targetName}" ${options.standeeTabCount} ขา${baseText} สำเร็จ`,
           'info'
         );
       } else {
         showToast(
-          `สร้างเส้น Auto Die-Cut (+${result.offset_mm} mm) และ white_ink_mask (${result.choke_mm} mm) สำเร็จ`,
+          `สร้างเส้น Auto Die-Cut "${targetName}" (+${result.offset_mm} mm) และ white_ink_mask (${result.choke_mm} mm) สำเร็จ`,
           'info'
         );
       }
     } catch (err) {
+      if (controller.signal.aborted || isAbortError(err)) {
+        return;
+      }
       showToast(
         err instanceof Error ? err.message : 'เชื่อมต่อ API Auto Die-Cut ไม่สำเร็จ',
         'error'
       );
     } finally {
-      setProcessingAction(null);
+      finishArtworkTask(targetId, controller);
     }
   };
 
@@ -562,6 +702,7 @@ export function PrepressWorkspace() {
       showToast('กรุณาเลือกรูปภาพบนกระดานก่อนแก้ไขพื้นหลัง', 'error');
       return;
     }
+    setModalArtworkId(artwork.id);
     setIsBgRefineModalOpen(true);
   };
 
@@ -571,7 +712,10 @@ export function PrepressWorkspace() {
     naturalHeightPx: number;
     hasTransparentBg: boolean;
   }) => {
-    const artwork = getSelectedArtwork();
+    const artwork =
+      (modalArtworkId
+        ? useCanvasStore.getState().artworkItems.find((item) => item.id === modalArtworkId)
+        : null) ?? getSelectedArtwork();
     if (!artwork) return;
     useCanvasStore.getState().replaceArtworkImage(artwork.id, {
       dataUrl: result.dataUrl,
@@ -590,6 +734,7 @@ export function PrepressWorkspace() {
       showToast('กรุณาเลือกรูปภาพบนกระดานก่อนสั่ง Trace', 'error');
       return;
     }
+    setModalArtworkId(artwork.id);
     setIsTraceModalOpen(true);
   };
 
@@ -597,34 +742,53 @@ export function PrepressWorkspace() {
     options: TraceRequestOptions,
     precomputedResult?: QuickTraceApiResponse
   ) => {
-    const artwork = getSelectedArtwork();
+    const artwork =
+      (modalArtworkId
+        ? useCanvasStore.getState().artworkItems.find((item) => item.id === modalArtworkId)
+        : null) ?? getSelectedArtwork();
     if (!artwork) {
       showToast('กรุณาเลือกรูปภาพบนกระดานก่อนสั่ง Trace', 'error');
       return;
     }
+    if (processingByArtworkId[artwork.id]) {
+      return;
+    }
 
-    setProcessingAction('quick-trace');
+    const targetId = artwork.id;
+    const targetName = artwork.name;
+    // Close modal immediately so the user can keep working on other images simultaneously
+    setIsTraceModalOpen(false);
+    const controller = startArtworkTask(targetId, 'quick-trace');
     try {
       const result =
         precomputedResult ??
-        (await quickTraceApi(artwork, {
-          colormode: options.colormode,
-          filterSpeckle: options.filterSpeckle,
-          traceMode: options.traceMode,
-          curveMode: options.curveMode,
-          quality: options.traceMode === 'high_quality' ? options.quality : undefined,
-          sharpness: options.traceMode === 'high_quality' ? options.sharpness : undefined,
-          removeBackground: options.removeBackground,
-          maxColors: options.maxColors,
-        }));
-      useCanvasStore.getState().replaceArtworkImage(artwork.id, {
+        (await quickTraceApi(
+          artwork,
+          {
+            colormode: options.colormode,
+            filterSpeckle: options.filterSpeckle,
+            traceMode: options.traceMode,
+            curveMode: options.curveMode,
+            quality: options.traceMode === 'high_quality' ? options.quality : undefined,
+            sharpness: options.traceMode === 'high_quality' ? options.sharpness : undefined,
+            removeBackground: options.removeBackground,
+            maxColors: options.maxColors,
+          },
+          controller.signal
+        ));
+      const stillExists = useCanvasStore
+        .getState()
+        .artworkItems.some((item) => item.id === targetId);
+      if (controller.signal.aborted || !stillExists) {
+        return;
+      }
+      useCanvasStore.getState().replaceArtworkImage(targetId, {
         dataUrl: result.svg_data_url,
         naturalWidthPx: result.width_px,
         naturalHeightPx: result.height_px,
         isVectorized: true,
       });
       useProjectStore.getState().markActiveDirty();
-      setIsTraceModalOpen(false);
       const modeText =
         options.traceMode === 'high_quality'
           ? `Trace คุณภาพสูง (คุณภาพ ${options.quality}% · ความคม ${options.sharpness}%)`
@@ -634,16 +798,19 @@ export function PrepressWorkspace() {
           ? ` · ${result.path_count} path`
           : '';
       showToast(
-        `แปลงภาพเป็น Vector SVG ด้วย ${modeText} สำเร็จ (${result.width_mm} × ${result.height_mm} mm${pathText})`,
+        `แปลงภาพ "${targetName}" เป็น Vector SVG ด้วย ${modeText} สำเร็จ (${result.width_mm} × ${result.height_mm} mm${pathText})`,
         'info'
       );
     } catch (err) {
+      if (controller.signal.aborted || isAbortError(err)) {
+        return;
+      }
       showToast(
         err instanceof Error ? err.message : 'เชื่อมต่อ API Trace ไม่สำเร็จ',
         'error'
       );
     } finally {
-      setProcessingAction(null);
+      finishArtworkTask(targetId, controller);
     }
   };
 
@@ -959,11 +1126,40 @@ export function PrepressWorkspace() {
                 shapingOp={shapingOp}
               />
 
+              {/* Active per-artwork background task indicators */}
+              {activeBackgroundTasks.length > 0 && (
+                <div className="absolute left-10 top-10 z-30 flex flex-col gap-1.5">
+                  {activeBackgroundTasks.map((task) => (
+                    <div
+                      key={task.artworkId}
+                      role="status"
+                      className="flex max-w-[300px] items-center gap-2 rounded-md border border-sky-300 bg-white/95 px-2.5 py-1 text-[11px] font-medium text-sky-900 shadow-md dark:border-sky-600/60 dark:bg-slate-900/95 dark:text-sky-100"
+                    >
+                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-sky-600 dark:text-sky-400" />
+                      <span className="truncate">
+                        {IMAGE_PIPELINE_ACTION_LABELS[task.action]} · {task.artworkName}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => cancelArtworkTask(task.artworkId)}
+                        title={`ยกเลิกงาน ${task.artworkName}`}
+                        aria-label={`ยกเลิกงาน ${task.artworkName}`}
+                        className="ml-auto rounded p-0.5 text-slate-400 hover:bg-rose-100 hover:text-rose-600 dark:hover:bg-rose-950 dark:hover:text-rose-300"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
               {/* Persistent Overflow Warning Badge */}
               {lastDuplicateSummary && lastDuplicateSummary.overflowCount > 0 && (
                 <div
                   role="alert"
-                  className="absolute left-10 top-10 z-30 flex items-center gap-2 rounded-md border border-amber-400 bg-amber-50/95 px-3 py-1.5 text-xs font-medium text-amber-900 shadow-lg dark:border-amber-500/60 dark:bg-amber-950/95 dark:text-amber-100"
+                  className={`absolute left-10 z-30 flex items-center gap-2 rounded-md border border-amber-400 bg-amber-50/95 px-3 py-1.5 text-xs font-medium text-amber-900 shadow-lg dark:border-amber-500/60 dark:bg-amber-950/95 dark:text-amber-100 ${
+                    activeBackgroundTasks.length > 0 ? 'bottom-12' : 'top-10'
+                  }`}
                 >
                   <AlertTriangle className="h-4 w-4 shrink-0 text-amber-500" />
                   <span>
@@ -992,7 +1188,8 @@ export function PrepressWorkspace() {
               onOpenDuplicate={handleOpenDuplicate}
               onBooleanShapes={(op) => void handleBooleanShapes(op)}
               shapingOp={shapingOp}
-              processingAction={processingAction}
+              processingByArtworkId={processingByArtworkId}
+              onCancelArtworkTask={(id) => cancelArtworkTask(id)}
               onNotifyColor={(msg) => showToast(msg, 'info')}
             />
           </>
@@ -1028,37 +1225,37 @@ export function PrepressWorkspace() {
         />
       )}
 
-      {selectedArtwork && (
+      {modalArtwork && (
         <BgRefineModal
-          key={`bg_refine_${selectedArtwork.id}_${isBgRefineModalOpen}`}
+          key={`bg_refine_${modalArtwork.id}_${isBgRefineModalOpen}`}
           open={isBgRefineModalOpen}
-          artwork={selectedArtwork}
+          artwork={modalArtwork}
           onClose={() => setIsBgRefineModalOpen(false)}
           onApply={handleApplyBgRefine}
           onNotify={(msg, tone) => showToast(msg, tone)}
         />
       )}
 
-      {selectedArtwork && dieCutModalMode !== null && (
+      {modalArtwork && dieCutModalMode !== null && (
         <DieCutModal
-          key={`diecut_${selectedArtwork.id}_${dieCutModalMode}`}
+          key={`diecut_${modalArtwork.id}_${dieCutModalMode}`}
           open={true}
-          artwork={selectedArtwork}
+          artwork={modalArtwork}
           initialMode={dieCutModalMode}
           initialOffsetMm={dieCutOffsetMm}
           chokeMm={layers.find((layer) => layer.id === 'white_ink_mask')?.chokeMm ?? -0.2}
-          isSubmitting={processingAction === 'auto-trace'}
+          isSubmitting={processingByArtworkId[modalArtwork.id] === 'auto-trace'}
           onClose={() => setDieCutModalMode(null)}
           onConfirm={(opts, precomputed) => void handleConfirmDieCut(opts, precomputed)}
         />
       )}
 
-      {selectedArtwork && (
+      {modalArtwork && (
         <TraceModal
-          key={`trace_${selectedArtwork.id}_${isTraceModalOpen}`}
+          key={`trace_${modalArtwork.id}_${isTraceModalOpen}`}
           open={isTraceModalOpen}
-          artwork={selectedArtwork}
-          isSubmitting={processingAction === 'quick-trace'}
+          artwork={modalArtwork}
+          isSubmitting={processingByArtworkId[modalArtwork.id] === 'quick-trace'}
           onClose={() => setIsTraceModalOpen(false)}
           onConfirm={(opts, precomputed) => void handleConfirmTrace(opts, precomputed)}
         />

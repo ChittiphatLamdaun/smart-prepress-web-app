@@ -430,3 +430,60 @@ class TestPhase2ImageApiEndpoints:
             assert len(d2["standee_tab_centers_x_mm"]) == 2
             if shape == "circle":
                 assert base2["width_mm"] == pytest.approx(base2["height_mm"], abs=0.05)
+
+    def test_concurrent_remove_bg_and_quick_trace_run_safely(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+        import time
+        import app.services.bg_remover as bg_mod
+
+        init_calls = 0
+        init_lock = threading.Lock()
+        barrier = threading.Barrier(2, timeout=5.0)
+
+        def _slow_session() -> object:
+            nonlocal init_calls
+            time.sleep(0.05)
+            with init_lock:
+                init_calls += 1
+            return object()
+
+        monkeypatch.setattr(bg_mod, "_REMBG_SESSION", None)
+        monkeypatch.setattr("rembg.new_session", _slow_session, raising=False)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f1 = pool.submit(bg_mod.get_rembg_session)
+            f2 = pool.submit(bg_mod.get_rembg_session)
+            assert f1.result() is f2.result()
+        assert init_calls == 1
+
+        # Verify /remove-bg and /quick-trace both succeed concurrently without blocking/crashing
+        png_bytes = _make_opaque_white_bg_circle_png(size=80)
+
+        def _offline_session() -> None:
+            barrier.wait()
+            raise RuntimeError("Offline concurrent test")
+
+        monkeypatch.setattr(bg_mod, "get_rembg_session", _offline_session)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            def _call_bg():
+                return client.post(
+                    "/api/v1/image/remove-bg",
+                    files={"file": ("bg.png", png_bytes, "image/png")},
+                )
+
+            def _call_trace():
+                barrier.wait()
+                return client.post(
+                    "/api/v1/image/quick-trace",
+                    files={"file": ("tr.png", png_bytes, "image/png")},
+                    data={"colormode": "color", "filter_speckle": "4"},
+                )
+
+            r_bg = pool.submit(_call_bg)
+            r_tr = pool.submit(_call_trace)
+            assert r_bg.result().status_code == 200
+            assert r_tr.result().status_code == 200

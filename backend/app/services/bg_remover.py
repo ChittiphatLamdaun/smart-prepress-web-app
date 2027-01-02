@@ -7,6 +7,7 @@ from collections.abc import Callable
 from io import BytesIO
 import os
 from pathlib import Path
+import threading
 from typing import Any
 
 import cv2
@@ -16,6 +17,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from app.schemas.image_pipeline import RemoveBgResponse
 
 _REMBG_SESSION: Any = None
+_REMBG_SESSION_LOCK = threading.Lock()
 
 
 def get_u2net_model_dir() -> Path:
@@ -66,12 +68,14 @@ def encode_rgba_png_bytes(rgba: np.ndarray) -> bytes:
 
 
 def get_rembg_session() -> Any:
-    """Lazily initialize the rembg ONNX session (never at module import time)."""
+    """Lazily initialize the rembg ONNX session in a thread-safe manner."""
     global _REMBG_SESSION
     if _REMBG_SESSION is None:
-        from rembg import new_session
+        with _REMBG_SESSION_LOCK:
+            if _REMBG_SESSION is None:
+                from rembg import new_session
 
-        _REMBG_SESSION = new_session()
+                _REMBG_SESSION = new_session()
     return _REMBG_SESSION
 
 
