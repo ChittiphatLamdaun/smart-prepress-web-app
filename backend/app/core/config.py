@@ -9,7 +9,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     APP_NAME: str = "Smart Prepress API"
-    APP_VERSION: str = "1.1.0"
+    APP_VERSION: str = "1.1.1"
     GITHUB_REPO: str = "ChittiphatLamdaun/smart-prepress-web-app"
     API_V1_PREFIX: str = "/api/v1"
     ENVIRONMENT: str = "development"

@@ -3,6 +3,7 @@
 from typing import Literal
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
+from starlette.concurrency import run_in_threadpool
 
 from app.schemas.image_pipeline import (
     AutoTraceResponse,
@@ -24,7 +25,7 @@ async def post_remove_bg(file: UploadFile = File(...)) -> RemoveBgResponse:
     """Remove background from an uploaded PNG/JPEG and return a transparent PNG."""
     raw_bytes = await file.read()
     try:
-        return remove_background_bytes(raw_bytes)
+        return await run_in_threadpool(remove_background_bytes, raw_bytes)
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -66,7 +67,8 @@ async def post_auto_trace(
         )
     tab_count_literal: Literal[1, 2] = 2 if standee_tab_count == 2 else 1
     try:
-        return auto_trace_image(
+        return await run_in_threadpool(
+            auto_trace_image,
             image_bytes=raw_bytes,
             offset_mm=offset_mm,
             choke_mm=choke_mm,
@@ -112,7 +114,8 @@ async def post_quick_trace(
     """Vectorize a bitmap image into an SVG string via VTracer (Quick or High Quality)."""
     raw_bytes = await file.read()
     try:
-        return quick_trace_image(
+        return await run_in_threadpool(
+            quick_trace_image,
             image_bytes=raw_bytes,
             colormode=colormode,
             filter_speckle=filter_speckle,

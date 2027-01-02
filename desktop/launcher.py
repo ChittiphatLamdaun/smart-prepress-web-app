@@ -309,6 +309,18 @@ def main() -> int:
         _show_error_box("เซิร์ฟเวอร์ภายในเครื่องเริ่มต้นไม่สำเร็จภายในเวลาที่กำหนด")
         return 1
 
+    # Warm up the cached AI Remove-BG session silently in the background (never downloads when uncached)
+    def _warmup_rembg_if_cached() -> None:
+        try:
+            from app.services.bg_remover import get_rembg_session, is_ai_bg_model_cached
+
+            if is_ai_bg_model_cached():
+                get_rembg_session()
+        except Exception:
+            pass
+
+    threading.Thread(target=_warmup_rembg_if_cached, daemon=True).start()
+
     bridge = DesktopBridge()
     window = webview.create_window(
         title=APP_TITLE,

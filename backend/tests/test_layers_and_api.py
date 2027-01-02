@@ -68,16 +68,19 @@ class TestPrepressApiEndpoints:
         assert data["docs"] == "/docs"
 
     def test_health_endpoint(self) -> None:
+        from app.core.config import settings
+
         response = client.get("/api/v1/health")
         assert response.status_code == 200
         data = response.json()
         assert data["status"] == "ok"
-        assert data["version"] == "1.1.0"
+        assert data["version"] == settings.APP_VERSION
         assert "desktop_mode" in data
         assert isinstance(data["ai_bg_model_ready"], bool)
 
     def test_update_check_detects_newer_release(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from app.api.v1 import health as health_mod
+        from app.core.config import settings
 
         def _fake_fetch(_repo: str, timeout_s: float = 5.0) -> dict:
             return {
@@ -97,7 +100,7 @@ class TestPrepressApiEndpoints:
         assert resp.status_code == 200
         data = resp.json()
         assert data["checked_online"] is True
-        assert data["current_version"] == "1.1.0"
+        assert data["current_version"] == settings.APP_VERSION
         assert data["latest_version"] == "1.2.0"
         assert data["update_available"] is True
         assert data["download_url"].endswith("SmartPrepress-Setup.exe")

@@ -47,7 +47,7 @@ export function TopToolbar({
   isEditorActive,
   isOnline = true,
   aiBgModelReady = null,
-  appVersion = '1.1.0',
+  appVersion = '1.1.1',
   updateAvailableVersion = null,
   openSignal = 0,
   importSignal = 0,
