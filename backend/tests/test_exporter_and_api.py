@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import xml.etree.ElementTree as ET
 from io import BytesIO
 
@@ -220,7 +221,11 @@ class TestProductionSpecExport:
 
         doc = fitz.open(stream=pdf_bytes, filetype="pdf")
         try:
-            text = doc[0].get_text().replace("\xa0", " ").replace("\xad", "-")
+            text = re.sub(
+                r"[\xad\u2010-\u2015\u2212]",
+                "-",
+                doc[0].get_text().replace("\xa0", " "),
+            )
             assert "พวงกุญแจอะคริลิกใส Batch 1" in text
             assert "Keychain" in text
             assert "3.0 mm" in text
