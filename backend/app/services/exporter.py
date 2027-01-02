@@ -874,10 +874,20 @@ def export_production_spec_json(request: ProductionSpecRequest) -> bytes:
 
 
 def _resolve_unicode_font() -> tuple[str, str | None]:
-    """Use Windows Tahoma font for crisp Thai + Latin rendering when available."""
+    """Use a Thai/Unicode font across Windows, Linux CI, and macOS when available."""
     candidates = [
+        # Windows
         Path("C:/Windows/Fonts/tahoma.ttf"),
         Path("C:/Windows/Fonts/arialuni.ttf"),
+        # Linux (Ubuntu / Debian fonts-thai-tlwg & Noto)
+        Path("/usr/share/fonts/truetype/tlwg/Garuda.ttf"),
+        Path("/usr/share/fonts/truetype/tlwg/Waree.ttf"),
+        Path("/usr/share/fonts/truetype/tlwg/Loma.ttf"),
+        Path("/usr/share/fonts/truetype/noto/NotoSansThai-Regular.ttf"),
+        Path("/usr/share/fonts/opentype/noto/NotoSansThai-Regular.ttf"),
+        # macOS
+        Path("/System/Library/Fonts/Supplemental/Tahoma.ttf"),
+        Path("/System/Library/Fonts/Thonburi.ttc"),
     ]
     for path in candidates:
         if path.exists():

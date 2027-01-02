@@ -37,6 +37,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r backend/requirements.txt
 
+      - name: Install Thai Unicode font for PDF rendering tests
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-thai-tlwg
+
       - name: Run backend pytest
         working-directory: backend
         run: pytest -v
