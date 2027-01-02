@@ -24,12 +24,92 @@ import type {
 
 const DEFAULT_API_BASE_URL = 'http://localhost:8000';
 
+declare global {
+  interface Window {
+    pywebview?: {
+      api?: {
+        save_file_dialog?: (
+          filename: string,
+          base64Data: string
+        ) => Promise<{ saved: boolean; path?: string; cancelled?: boolean; error?: string }>;
+        open_project_dialog?: () => Promise<{
+          opened: boolean;
+          path?: string;
+          name?: string;
+          content?: string;
+          cancelled?: boolean;
+          error?: string;
+        }>;
+        write_text_file?: (
+          path: string,
+          content: string
+        ) => Promise<{ saved: boolean; path?: string; error?: string }>;
+        install_update?: (
+          downloadUrl: string
+        ) => Promise<{ started: boolean; path?: string; error?: string }>;
+      };
+    };
+  }
+}
+
+export interface UpdateCheckResponse {
+  current_version: string;
+  latest_version: string | null;
+  update_available: boolean;
+  download_url: string | null;
+  release_url: string;
+  release_notes: string;
+  checked_online: boolean;
+  message: string;
+}
+
+export interface SystemHealthResponse {
+  status: string;
+  service?: string;
+  version?: string;
+  desktop_mode?: boolean;
+  ai_bg_model_ready?: boolean;
+}
+
 export function getApiBaseUrl(): string {
   const configured = process.env.NEXT_PUBLIC_API_URL;
-  return (configured && configured.trim().length > 0 ? configured : DEFAULT_API_BASE_URL).replace(
-    /\/+$/,
-    ''
-  );
+  if (configured === 'same-origin') {
+    return '';
+  }
+  if (configured && configured.trim().length > 0) {
+    return configured.replace(/\/+$/, '');
+  }
+  // When served directly by the embedded Desktop FastAPI server (not Next.js dev port 3000)
+  if (
+    typeof window !== 'undefined' &&
+    window.location.protocol.startsWith('http') &&
+    window.location.port !== '3000'
+  ) {
+    return '';
+  }
+  return DEFAULT_API_BASE_URL;
+}
+
+export async function fetchSystemHealthApi(): Promise<SystemHealthResponse> {
+  const response = await fetch(`${getApiBaseUrl()}/api/v1/health`, {
+    method: 'GET',
+    cache: 'no-store',
+  });
+  if (!response.ok) {
+    throw new Error('ไม่สามารถตรวจสอบสถานะ Backend ได้');
+  }
+  return (await response.json()) as SystemHealthResponse;
+}
+
+export async function checkAppUpdateApi(): Promise<UpdateCheckResponse> {
+  const response = await fetch(`${getApiBaseUrl()}/api/v1/update/check`, {
+    method: 'GET',
+    cache: 'no-store',
+  });
+  if (!response.ok) {
+    throw new Error('ไม่สามารถตรวจสอบอัปเดตจาก GitHub Releases ได้');
+  }
+  return (await response.json()) as UpdateCheckResponse;
 }
 
 /**
@@ -522,7 +602,77 @@ export async function exportProductionSpecApi(
   return { blob, filename };
 }
 
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const comma = result.indexOf(',');
+      resolve(comma === -1 ? result : result.slice(comma + 1));
+    };
+    reader.onerror = () => reject(new Error('ไม่สามารถอ่านข้อมูลไฟล์เพื่อบันทึกได้'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function utf8ToBase64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+export async function saveTextFileWithDialog(
+  filename: string,
+  content: string
+): Promise<{
+  saved: boolean;
+  path?: string;
+  cancelled?: boolean;
+  error?: string;
+  method: 'desktop' | 'browser';
+}> {
+  const saveDialog =
+    typeof window !== 'undefined' ? window.pywebview?.api?.save_file_dialog : undefined;
+  if (typeof saveDialog === 'function') {
+    const res = await saveDialog(filename, utf8ToBase64(content));
+    return { ...res, method: 'desktop' };
+  }
+
+  const blob = new Blob([content], { type: 'application/json;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return { saved: true, method: 'browser' };
+}
+
 export function triggerBlobDownload(blob: Blob, filename: string): void {
+  const saveDialog =
+    typeof window !== 'undefined' ? window.pywebview?.api?.save_file_dialog : undefined;
+  if (typeof saveDialog === 'function') {
+    void blobToBase64(blob)
+      .then((b64) => saveDialog(filename, b64))
+      .catch(() => {
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = filename;
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      });
+    return;
+  }
+
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;

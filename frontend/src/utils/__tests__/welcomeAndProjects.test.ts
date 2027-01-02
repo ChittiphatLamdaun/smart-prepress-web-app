@@ -130,4 +130,37 @@ describe('Welcome Screen, multi-unit conversion & project persistence', () => {
     expect(useProjectStore.getState().openTabs).toHaveLength(0);
     expect(useProjectStore.getState().activeView).toBe('welcome');
   });
+
+  it('binds diskFilePath on Open and renames/rebinds on Save As', async () => {
+    const store = useProjectStore.getState();
+    const created = await store.createAndOpenProject({
+      name: 'Original-Doc',
+      preset: 'A4',
+      widthMm: 210,
+      heightMm: 297,
+      displayUnit: 'mm',
+      resolutionDpi: 300,
+      colorMode: 'CMYK',
+    });
+
+    const jsonText = serializeProjectFile(created);
+    await useProjectStore
+      .getState()
+      .importProjectFromJson(jsonText, 'C:\\work\\demo.prepress.json');
+
+    let tab = useProjectStore.getState().openTabs.find((t) => t.id === created.id);
+    expect(tab?.diskFilePath).toBe('C:\\work\\demo.prepress.json');
+
+    const renamed = await useProjectStore.getState().renameAndBindActiveProjectDiskPath({
+      name: 'renamed-job',
+      diskFilePath: 'C:\\work\\renamed-job.prepress.json',
+    });
+    expect(renamed?.name).toBe('renamed-job');
+
+    tab = useProjectStore.getState().openTabs.find((t) => t.id === created.id);
+    expect(tab?.name).toBe('renamed-job');
+    expect(tab?.diskFilePath).toBe('C:\\work\\renamed-job.prepress.json');
+    expect(tab?.isDirty).toBe(false);
+    expect(useProjectStore.getState().recentProjects[0]?.name).toBe('renamed-job');
+  });
 });

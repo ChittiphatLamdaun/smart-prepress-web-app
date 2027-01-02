@@ -70,7 +70,84 @@ class TestPrepressApiEndpoints:
     def test_health_endpoint(self) -> None:
         response = client.get("/api/v1/health")
         assert response.status_code == 200
-        assert response.json()["status"] == "ok"
+        data = response.json()
+        assert data["status"] == "ok"
+        assert data["version"] == "1.1.0"
+        assert "desktop_mode" in data
+        assert isinstance(data["ai_bg_model_ready"], bool)
+
+    def test_update_check_detects_newer_release(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.api.v1 import health as health_mod
+
+        def _fake_fetch(_repo: str, timeout_s: float = 5.0) -> dict:
+            return {
+                "tag_name": "v1.2.0",
+                "html_url": "https://github.com/example/repo/releases/tag/v1.2.0",
+                "body": "Added CMYK previews",
+                "assets": [
+                    {
+                        "name": "SmartPrepress-Setup.exe",
+                        "browser_download_url": "https://github.com/example/repo/releases/download/v1.2.0/SmartPrepress-Setup.exe",
+                    }
+                ],
+            }
+
+        monkeypatch.setattr(health_mod, "_fetch_latest_github_release", _fake_fetch)
+        resp = client.get("/api/v1/update/check")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["checked_online"] is True
+        assert data["current_version"] == "1.1.0"
+        assert data["latest_version"] == "1.2.0"
+        assert data["update_available"] is True
+        assert data["download_url"].endswith("SmartPrepress-Setup.exe")
+
+    def test_update_check_handles_offline_and_404(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import urllib.error
+        from app.api.v1 import health as health_mod
+
+        def _offline(_repo: str, timeout_s: float = 5.0) -> dict:
+            raise urllib.error.URLError("offline")
+
+        monkeypatch.setattr(health_mod, "_fetch_latest_github_release", _offline)
+        resp_offline = client.get("/api/v1/update/check")
+        assert resp_offline.status_code == 200
+        assert resp_offline.json()["checked_online"] is False
+        assert resp_offline.json()["update_available"] is False
+
+        def _not_found(_repo: str, timeout_s: float = 5.0) -> dict:
+            raise urllib.error.HTTPError(
+                url="https://api.github.com", code=404, msg="Not Found", hdrs=None, fp=None  # type: ignore[arg-type]
+            )
+
+        monkeypatch.setattr(health_mod, "_fetch_latest_github_release", _not_found)
+        resp_404 = client.get("/api/v1/update/check")
+        assert resp_404.status_code == 200
+        assert resp_404.json()["checked_online"] is True
+        assert resp_404.json()["update_available"] is False
+
+    def test_desktop_static_serving_when_env_configured(
+        self, tmp_path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from app.main import create_app
+
+        (tmp_path / "index.html").write_text("<html><body>Desktop Ready</body></html>", encoding="utf-8")
+        (tmp_path / "hello.txt").write_text("static-ok", encoding="utf-8")
+        monkeypatch.setenv("SMART_PREPRESS_STATIC_DIR", str(tmp_path))
+        monkeypatch.setenv("SMART_PREPRESS_DESKTOP", "1")
+
+        desktop_client = TestClient(create_app())
+        r_index = desktop_client.get("/")
+        assert r_index.status_code == 200
+        assert "Desktop Ready" in r_index.text
+
+        r_file = desktop_client.get("/hello.txt")
+        assert r_file.status_code == 200
+        assert r_file.text == "static-ok"
+
+        r_health = desktop_client.get("/api/v1/health")
+        assert r_health.status_code == 200
+        assert r_health.json()["desktop_mode"] is True
 
     def test_presets_endpoint_and_cors_header(self) -> None:
         response = client.get(

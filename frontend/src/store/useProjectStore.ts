@@ -31,6 +31,7 @@ export interface OpenDocumentTab {
   name: string;
   preset: PaperPreset;
   isDirty: boolean;
+  diskFilePath?: string;
 }
 
 export interface CreateProjectOptions {
@@ -63,9 +64,16 @@ interface ProjectStoreState {
   createAndOpenProject: (options: CreateProjectOptions) => Promise<PrepressProjectRecord>;
   openProjectById: (id: string) => Promise<boolean>;
   saveActiveProject: () => Promise<PrepressProjectRecord | null>;
+  renameAndBindActiveProjectDiskPath: (options: {
+    name?: string;
+    diskFilePath?: string;
+  }) => Promise<PrepressProjectRecord | null>;
   closeProjectTab: (id: string) => Promise<void>;
   deleteProject: (id: string) => Promise<void>;
-  importProjectFromJson: (jsonText: string) => Promise<PrepressProjectRecord>;
+  importProjectFromJson: (
+    jsonText: string,
+    diskFilePath?: string
+  ) => Promise<PrepressProjectRecord>;
   exportActiveProjectJson: () => { filename: string; jsonText: string } | null;
   resetProjectStoreForTests: () => void;
 }
@@ -320,6 +328,42 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     return record;
   },
 
+  renameAndBindActiveProjectDiskPath: async (options) => {
+    const state = get();
+    const activeId = state.activeProjectId;
+    if (!activeId) return null;
+
+    const existingTab = state.openTabs.find((t) => t.id === activeId);
+    const existingRecord = await getSavedProject(activeId);
+    const trimmedName = options.name?.trim();
+    const nextName =
+      trimmedName && trimmedName.length > 0
+        ? trimmedName
+        : (existingTab?.name ?? existingRecord?.name ?? 'Untitled-1');
+    const createdAt = existingRecord?.createdAt ?? new Date().toISOString();
+
+    const record = buildSnapshotRecord(activeId, nextName, createdAt);
+    await saveProjectRecord(record);
+
+    set((prev) => ({
+      openTabs: prev.openTabs.map((t) =>
+        t.id === activeId
+          ? {
+              ...t,
+              name: nextName,
+              preset: record.paper.preset,
+              isDirty: false,
+              diskFilePath: options.diskFilePath ?? t.diskFilePath,
+            }
+          : t
+      ),
+      recentProjects: upsertSummary(prev.recentProjects, toProjectSummary(record)),
+      lastSavedAt: record.updatedAt,
+    }));
+
+    return record;
+  },
+
   closeProjectTab: async (id) => {
     const state = get();
     const targetTab = state.openTabs.find((t) => t.id === id);
@@ -369,7 +413,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     await get().openProjectById(nextTabs[nextTabs.length - 1].id);
   },
 
-  importProjectFromJson: async (jsonText) => {
+  importProjectFromJson: async (jsonText, diskFilePath) => {
     const parsed = parseProjectFile(jsonText);
     const currentActiveId = get().activeProjectId;
     if (currentActiveId && currentActiveId !== parsed.id) {
@@ -381,6 +425,13 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       recentProjects: upsertSummary(prev.recentProjects, toProjectSummary(parsed)),
     }));
     await get().openProjectById(parsed.id);
+    if (diskFilePath) {
+      set((prev) => ({
+        openTabs: prev.openTabs.map((tab) =>
+          tab.id === parsed.id ? { ...tab, diskFilePath } : tab
+        ),
+      }));
+    }
     return parsed;
   },
 

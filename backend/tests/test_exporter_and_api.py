@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import xml.etree.ElementTree as ET
 from io import BytesIO
 
@@ -220,7 +221,11 @@ class TestProductionSpecExport:
 
         doc = fitz.open(stream=pdf_bytes, filetype="pdf")
         try:
-            text = doc[0].get_text().replace("\xa0", " ").replace("\xad", "-")
+            text = re.sub(
+                r"[\xad\u2010-\u2015\u2212]",
+                "-",
+                doc[0].get_text().replace("\xa0", " "),
+            )
             assert "พวงกุญแจอะคริลิกใส Batch 1" in text
             assert "Keychain" in text
             assert "3.0 mm" in text
@@ -271,29 +276,111 @@ class TestExportApiEndpoints:
             ExportLayerState(id="print_artwork", printable=True),
             ExportLayerState(id="white_ink_mask", printable=True),
         ]
-        for fmt, fn, expected_ctype in (
-            ("pdf", export_prepress_pdf, "application/pdf"),
-            ("ai", export_prepress_ai, "application/postscript"),
-        ):
-            req = _build_export_request(fmt=fmt).model_copy(update={"layers": uv_layers})
-            raw = fn(req)
-            assert raw.startswith(b"%PDF-")
 
-            doc = fitz.open(stream=raw, filetype="pdf")
-            try:
-                ocg_names = {info["name"] for info in doc.get_ocgs().values()}
-                assert ocg_names == {"registration_mark", "print_artwork", "white_ink_mask"}
-                assert "die_cut" not in ocg_names
-                if fmt == "ai":
-                    assert "Illustrator" in (doc.metadata.get("creator") or "")
-            finally:
-                doc.close()
+        # PDF still uses OCG layers
+        pdf_req = _build_export_request(fmt="pdf").model_copy(update={"layers": uv_layers})
+        pdf_raw = export_prepress_pdf(pdf_req)
+        assert pdf_raw.startswith(b"%PDF-")
+        doc = fitz.open(stream=pdf_raw, filetype="pdf")
+        try:
+            ocg_names = {info["name"] for info in doc.get_ocgs().values()}
+            assert ocg_names == {"registration_mark", "print_artwork", "white_ink_mask"}
+            assert "die_cut" not in ocg_names
+        finally:
+            doc.close()
 
-            resp = client.post("/api/v1/export/prepress", json=req.model_dump())
-            assert resp.status_code == 200
-            assert expected_ctype in resp.headers["content-type"]
-            assert resp.headers["x-layer-count"] == "3"
-            assert f'.{fmt}"' in resp.headers["content-disposition"]
+        resp_pdf = client.post("/api/v1/export/prepress", json=pdf_req.model_dump())
+        assert resp_pdf.status_code == 200
+        assert "application/pdf" in resp_pdf.headers["content-type"]
+        assert resp_pdf.headers["x-layer-count"] == "3"
+        assert '.pdf"' in resp_pdf.headers["content-disposition"]
+
+        # .AI uses native Adobe Illustrator 8.0 Top-Level Layers, CMYK & Spot Colors
+        ai_req = _build_export_request(fmt="ai").model_copy(update={"layers": uv_layers})
+        ai_raw = export_prepress_ai(ai_req)
+        ai_text = ai_raw.decode("ascii")
+
+        assert ai_text.startswith("%!PS-Adobe-3.0\n")
+        assert "%%Creator: Adobe Illustrator(R) 8.0" in ai_text
+        assert "%AI5_FileFormat 4.0" in ai_text
+        assert "%%DocumentProcessColors: Cyan Magenta Yellow Black" in ai_text
+        assert "%%DocumentCustomColors: (RDG_WHITE)" in ai_text
+        assert "%%CMYKCustomColor: 0 0 0 0.2 (RDG_WHITE)" in ai_text
+        assert ai_text.count("%AI5_BeginLayer") == 3
+        assert ai_text.count("%AI5_EndLayer") == 3
+        assert "(registration_mark) Ln" in ai_text
+        assert "(print_artwork) Ln" in ai_text
+        assert "(white_ink_mask) Ln" in ai_text
+        assert "(die_cut) Ln" not in ai_text
+        assert "%AI5_BeginRaster" in ai_text
+        assert "%AI5_EndRaster" in ai_text
+
+        # Verify exact DSC %%BeginData byte count matches payload up to %%EndData
+        marker = "%%BeginData: "
+        start_idx = ai_text.index(marker)
+        line_end = ai_text.index("\n", start_idx)
+        declared_bytes = int(ai_text[start_idx + len(marker) : line_end].strip())
+        data_start = line_end + 1
+        data_end = ai_text.index("%%EndData", data_start)
+        actual_payload = ai_text[data_start:data_end]
+        assert actual_payload.startswith("XI\n%")
+        assert len(actual_payload.encode("ascii")) == declared_bytes
+
+        resp_ai = client.post("/api/v1/export/prepress", json=ai_req.model_dump())
+        assert resp_ai.status_code == 200
+        assert "application/postscript" in resp_ai.headers["content-type"]
+        assert resp_ai.headers["x-layer-count"] == "3"
+        assert '.ai"' in resp_ai.headers["content-disposition"]
+
+    def test_ai_4_layers_with_die_cut_spot_color_and_transparent_clip_group(self) -> None:
+        # Build PNG with transparent border AND inner hole so AI exporter emits a compound clipping mask
+        arr = np.zeros((60, 60, 4), dtype=np.uint8)
+        arr[10:50, 10:50] = [20, 160, 230, 255]
+        arr[22:38, 22:38] = [0, 0, 0, 0]
+        buf = BytesIO()
+        Image.fromarray(arr, mode="RGBA").save(buf, format="PNG")
+        cutout_url = f"data:image/png;base64,{base64.b64encode(buf.getvalue()).decode('ascii')}"
+
+        four_layers = [
+            ExportLayerState(id="registration_mark", printable=True),
+            ExportLayerState(id="die_cut", printable=True),
+            ExportLayerState(id="kiss_cut", printable=False),
+            ExportLayerState(id="crease", printable=False),
+            ExportLayerState(id="print_artwork", printable=True),
+            ExportLayerState(id="white_ink_mask", printable=True),
+        ]
+        req = _build_export_request(fmt="ai", preset="A4", width_mm=210.0, height_mm=297.0).model_copy(
+            update={
+                "layers": four_layers,
+                "artwork_items": [
+                    ExportArtworkItem(
+                        id="art_cutout",
+                        name="camera.png",
+                        data_url=cutout_url,
+                        x_mm=50.0,
+                        y_mm=80.0,
+                        width_mm=60.0,
+                        height_mm=60.0,
+                    )
+                ],
+            }
+        )
+        ai_text = export_prepress_ai(req).decode("ascii")
+
+        assert ai_text.count("%AI5_BeginLayer") == 4
+        assert "(registration_mark) Ln" in ai_text
+        assert "(die_cut) Ln" in ai_text
+        assert "(print_artwork) Ln" in ai_text
+        assert "(white_ink_mask) Ln" in ai_text
+        assert "(CutContour)" in ai_text
+        assert "(RDG_WHITE)" in ai_text
+        assert "0 1 0 0 (CutContour) 0 X" in ai_text
+        assert "W n" in ai_text
+        assert "\n*u\n" in ai_text
+        assert "\n*U\n" in ai_text
+        assert "*U\nW n" not in ai_text
+        assert "W n\n*U" in ai_text
+        assert "\nh\n" not in ai_text
 
     def test_laser_cut_dxf_exports_upright_mm_marks_and_cut_polylines(self) -> None:
         cut_layers = [

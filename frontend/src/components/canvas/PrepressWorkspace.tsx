@@ -15,6 +15,7 @@ import {
   type NewSheetSubmitOptions,
 } from '@/components/modals/NewSheetModal';
 import { TraceModal } from '@/components/modals/TraceModal';
+import { UpdateModal } from '@/components/modals/UpdateModal';
 import { RightDockPanel } from '@/components/panels/RightDockPanel';
 import { SHAPING_OPERATIONS } from '@/components/panels/ShapingToolbar';
 import { SpecForm } from '@/components/panels/SpecForm';
@@ -26,12 +27,15 @@ import {
   autoTraceApi,
   booleanShapesApi,
   buildPrepressExportPayload,
+  checkAppUpdateApi,
   duplicateLayoutApi,
   exportPrepressApi,
   exportProductionSpecApi,
   quickTraceApi,
   removeBackgroundApi,
+  saveTextFileWithDialog,
   triggerBlobDownload,
+  type UpdateCheckResponse,
 } from '@/services/prepressApi';
 import { useCanvasStore } from '@/store/useCanvasStore';
 import { useLayerStore } from '@/store/useLayerStore';
@@ -41,6 +45,7 @@ import {
 } from '@/store/useProjectStore';
 import { useSpecStore } from '@/store/useSpecStore';
 import { useThemeStore } from '@/store/useThemeStore';
+import { useNetworkStatus } from '@/hooks/useNetworkStatus';
 import type {
   AutoTraceApiResponse,
   BooleanShapeOp,
@@ -84,6 +89,12 @@ export function PrepressWorkspace() {
   const [isTraceModalOpen, setIsTraceModalOpen] = useState(false);
   const [dieCutModalMode, setDieCutModalMode] = useState<DieCutMode | null>(null);
   const [shapingOp, setShapingOp] = useState<BooleanShapeOp | null>(null);
+  const [isUpdateModalOpen, setIsUpdateModalOpen] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResponse | null>(null);
+  const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
+  const [isInstallingUpdate, setIsInstallingUpdate] = useState(false);
+  const [openSignal, setOpenSignal] = useState(0);
+  const [importSignal, setImportSignal] = useState(0);
 
   const paper = useCanvasStore((s) => s.paper);
   const autoMark = useCanvasStore((s) => s.autoMark);
@@ -104,16 +115,111 @@ export function PrepressWorkspace() {
   const hydrateRecentProjects = useProjectStore((s) => s.hydrateRecentProjects);
   const createAndOpenProject = useProjectStore((s) => s.createAndOpenProject);
   const saveActiveProject = useProjectStore((s) => s.saveActiveProject);
+  const renameAndBindActiveProjectDiskPath = useProjectStore(
+    (s) => s.renameAndBindActiveProjectDiskPath
+  );
   const importProjectFromJson = useProjectStore((s) => s.importProjectFromJson);
   const exportActiveProjectJson = useProjectStore((s) => s.exportActiveProjectJson);
   const generateNextUntitledName = useProjectStore((s) => s.generateNextUntitledName);
   const hydrateTheme = useThemeStore((s) => s.hydrateTheme);
 
   const isEditorActive = activeView === 'editor';
+  const { isOnline, appVersion, aiBgModelReady, refreshHealth } = useNetworkStatus();
+  const prevOnlineRef = useRef<boolean>(true);
 
   const showToast = useCallback((message: string, tone: 'info' | 'warning' | 'error') => {
     setToast({ message, tone });
   }, []);
+
+  const runUpdateCheck = useCallback(async (openModal: boolean) => {
+    if (openModal) {
+      setIsUpdateModalOpen(true);
+    }
+    setIsCheckingUpdate(true);
+    try {
+      const info = await checkAppUpdateApi();
+      setUpdateInfo(info);
+      if (!openModal && info.update_available && info.latest_version) {
+        const storageKey = 'sp_prompted_update_version';
+        const lastPrompted =
+          typeof window !== 'undefined' ? window.sessionStorage.getItem(storageKey) : null;
+        if (lastPrompted !== info.latest_version) {
+          if (typeof window !== 'undefined') {
+            window.sessionStorage.setItem(storageKey, info.latest_version);
+          }
+          showToast(`พบเวอร์ชันใหม่ v${info.latest_version} พร้อมให้อัปเดตแล้ว`, 'info');
+          setIsUpdateModalOpen(true);
+        }
+      }
+    } catch {
+      if (openModal) {
+        setUpdateInfo({
+          current_version: appVersion,
+          latest_version: null,
+          update_available: false,
+          download_url: null,
+          release_url: 'https://github.com/ChittiphatLamdaun/smart-prepress-web-app/releases',
+          release_notes: '',
+          checked_online: false,
+          message: 'ไม่สามารถเชื่อมต่อเพื่อตรวจสอบอัปเดตได้',
+        });
+      }
+    } finally {
+      setIsCheckingUpdate(false);
+    }
+  }, [appVersion, showToast]);
+
+  const handleInstallUpdate = useCallback(async () => {
+    if (!updateInfo) return;
+    const desktopInstall = window.pywebview?.api?.install_update;
+    if (typeof desktopInstall === 'function' && updateInfo.download_url) {
+      setIsInstallingUpdate(true);
+      try {
+        const res = await desktopInstall(updateInfo.download_url);
+        if (!res.started) {
+          showToast(res.error || 'ดาวน์โหลดไฟล์อัปเดตไม่สำเร็จ', 'error');
+        } else {
+          showToast('ดาวน์โหลดอัปเดตสำเร็จ โปรแกรมกำลังปิดเพื่อติดตั้งเวอร์ชันใหม่...', 'info');
+        }
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : 'ไม่สามารถติดตั้งอัปเดตได้',
+          'error'
+        );
+      } finally {
+        setIsInstallingUpdate(false);
+      }
+      return;
+    }
+
+    const fallbackUrl = updateInfo.download_url || updateInfo.release_url;
+    if (fallbackUrl) {
+      window.open(fallbackUrl, '_blank', 'noopener,noreferrer');
+    }
+  }, [updateInfo, showToast]);
+
+  // Silent background check once on startup when online
+  useEffect(() => {
+    if (!isOnline) return;
+    void runUpdateCheck(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Notify clearly when switching between Online and Offline
+  useEffect(() => {
+    if (prevOnlineRef.current === isOnline) return;
+    prevOnlineRef.current = isOnline;
+    if (!isOnline) {
+      showToast(
+        aiBgModelReady
+          ? 'ไม่มีสัญญาณอินเทอร์เน็ต — ใช้งานโหมดออฟไลน์ได้เต็มรูปแบบ (มีโมเดล AI ในเครื่องแล้ว)'
+          : 'ไม่มีสัญญาณอินเทอร์เน็ต — เครื่องมือหลักใช้แบบออฟไลน์ได้ทั้งหมด (Remove BG จะใช้โหมด OpenCV แทนชั่วคราว)',
+        'warning'
+      );
+    } else {
+      showToast('กลับมาออนไลน์แล้ว — พร้อมใช้งานทุกฟีเจอร์เต็มรูปแบบ', 'info');
+    }
+  }, [isOnline, aiBgModelReady, showToast]);
 
   // Hydrate theme (default Light) and load saved recent documents from IndexedDB on initial mount
   useEffect(() => {
@@ -127,23 +233,135 @@ export function PrepressWorkspace() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  // Ctrl+S / Cmd+S quick save shortcut
+  const handleOpenProjectDialog = useCallback(async (): Promise<boolean> => {
+    const nativeOpen =
+      typeof window !== 'undefined' ? window.pywebview?.api?.open_project_dialog : undefined;
+    if (typeof nativeOpen !== 'function') {
+      return false;
+    }
+
+    try {
+      const res = await nativeOpen();
+      if (res.cancelled) return true;
+      if (!res.opened || !res.content) {
+        showToast(res.error || 'ไม่สามารถเปิดไฟล์โปรเจกต์ได้', 'error');
+        return true;
+      }
+      const imported = await importProjectFromJson(res.content, res.path);
+      setFitSignal((count) => count + 1);
+      showToast(`เปิดไฟล์ "${res.name || imported.name}" เรียบร้อยแล้ว`, 'info');
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'ไม่สามารถเปิดไฟล์โปรเจกต์ได้',
+        'error'
+      );
+    }
+    return true;
+  }, [importProjectFromJson, showToast]);
+
+  const handleManualSave = useCallback(async () => {
+    const projState = useProjectStore.getState();
+    const activeTab = projState.openTabs.find((tab) => tab.id === projState.activeProjectId);
+    const saved = await saveActiveProject();
+    if (!saved) return;
+
+    const boundPath = activeTab?.diskFilePath;
+    const writeDirect =
+      typeof window !== 'undefined' ? window.pywebview?.api?.write_text_file : undefined;
+    if (boundPath && typeof writeDirect === 'function') {
+      const exported = useProjectStore.getState().exportActiveProjectJson();
+      if (exported) {
+        const writeRes = await writeDirect(boundPath, exported.jsonText);
+        if (writeRes.saved) {
+          const basename = boundPath.split(/[\\/]/).pop() || exported.filename;
+          showToast(`บันทึกไฟล์ "${basename}" เรียบร้อยแล้ว`, 'info');
+          return;
+        }
+        showToast(
+          writeRes.error || 'บันทึกลงไฟล์เดิมไม่สำเร็จ (บันทึกในเครื่องเรียบร้อยแล้ว)',
+          'warning'
+        );
+        return;
+      }
+    }
+
+    showToast(`บันทึกเอกสาร "${saved.name}" เรียบร้อยแล้ว`, 'info');
+  }, [saveActiveProject, showToast]);
+
+  const handleSaveAsDocument = useCallback(async () => {
+    const exported = exportActiveProjectJson();
+    if (!exported) return;
+
+    try {
+      const res = await saveTextFileWithDialog(exported.filename, exported.jsonText);
+      if (res.cancelled) return;
+      if (!res.saved) {
+        showToast(res.error || 'ไม่สามารถบันทึกไฟล์ได้', 'error');
+        return;
+      }
+      if (res.method === 'desktop' && res.path) {
+        const basename = res.path.split(/[\\/]/).pop() || exported.filename;
+        const cleanName = basename.replace(/\.prepress\.json$/i, '').replace(/\.json$/i, '');
+        await renameAndBindActiveProjectDiskPath({
+          name: cleanName || undefined,
+          diskFilePath: res.path,
+        });
+        showToast(`บันทึกเป็น "${basename}" เรียบร้อยแล้ว`, 'info');
+      } else {
+        showToast(`ดาวน์โหลด "${exported.filename}" เรียบร้อยแล้ว`, 'info');
+      }
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'ไม่สามารถบันทึกไฟล์ได้',
+        'error'
+      );
+    }
+  }, [exportActiveProjectJson, renameAndBindActiveProjectDiskPath, showToast]);
+
+  // Global File menu keyboard shortcuts (Ctrl+N, Ctrl+O, Ctrl+S, Ctrl+Shift+S, Ctrl+I, Ctrl+E)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      const key = e.key.toLowerCase();
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target !== null &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
+      if (key === 's') {
         e.preventDefault();
         if (useProjectStore.getState().activeProjectId) {
-          void useProjectStore.getState().saveActiveProject().then((saved) => {
-            if (saved) {
-              showToast(`บันทึกเอกสาร "${saved.name}" เรียบร้อยแล้ว`, 'info');
-            }
-          });
+          if (e.shiftKey) {
+            void handleSaveAsDocument();
+          } else {
+            void handleManualSave();
+          }
         }
+        return;
+      }
+
+      if (isTyping || e.altKey) return;
+
+      if (key === 'n') {
+        e.preventDefault();
+        setSheetModalMode('create');
+      } else if (key === 'o') {
+        e.preventDefault();
+        setOpenSignal((count) => count + 1);
+      } else if (key === 'e' && useProjectStore.getState().activeView === 'editor') {
+        e.preventDefault();
+        setIsExportModalOpen(true);
+      } else if (key === 'i' && useProjectStore.getState().activeView === 'editor') {
+        e.preventDefault();
+        setImportSignal((count) => count + 1);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [showToast]);
+  }, [handleManualSave, handleSaveAsDocument]);
 
   // Debounced auto-save to IndexedDB whenever document contents change
   const lastAutoSaveKeyRef = useRef<string>('');
@@ -254,7 +472,15 @@ export function PrepressWorkspace() {
       useProjectStore.getState().markActiveDirty();
       const engineLabel =
         result.engine === 'rembg' ? 'rembg (ONNX)' : 'OpenCV offline fallback';
-      showToast(`ลบพื้นหลังสำเร็จด้วย ${engineLabel}`, 'info');
+      if (result.engine === 'opencv_fallback') {
+        showToast(
+          'ไม่พบสัญญาณอินเทอร์เน็ตหรือโมเดล AI ในเครื่อง — ลบพื้นหลังด้วยโหมดออฟไลน์ OpenCV แทนชั่วคราว (หากต้องการความแม่นยำสูงขึ้น กรุณาต่ออินเทอร์เน็ตเพื่อโหลดโมเดลครั้งแรก)',
+          'warning'
+        );
+      } else {
+        showToast(`ลบพื้นหลังสำเร็จด้วย ${engineLabel}`, 'info');
+        void refreshHealth();
+      }
     } catch (err) {
       showToast(
         err instanceof Error ? err.message : 'เชื่อมต่อ API ลบพื้นหลังไม่สำเร็จ',
@@ -603,21 +829,6 @@ export function PrepressWorkspace() {
     }
   };
 
-  const handleManualSave = async () => {
-    const saved = await saveActiveProject();
-    if (saved) {
-      showToast(`บันทึกเอกสาร "${saved.name}" เรียบร้อยแล้ว`, 'info');
-    }
-  };
-
-  const handleSaveProjectFile = () => {
-    const exported = exportActiveProjectJson();
-    if (!exported) return;
-    const blob = new Blob([exported.jsonText], { type: 'application/json' });
-    triggerBlobDownload(blob, exported.filename);
-    showToast(`ดาวน์โหลด "${exported.filename}" เรียบร้อยแล้ว`, 'info');
-  };
-
   const handleConfirmExport = async (options: {
     filename: string;
     format: ExportFormat;
@@ -703,6 +914,20 @@ export function PrepressWorkspace() {
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       <TopToolbar
         isEditorActive={isEditorActive}
+        isOnline={isOnline}
+        aiBgModelReady={aiBgModelReady}
+        appVersion={appVersion}
+        updateAvailableVersion={
+          updateInfo?.update_available ? updateInfo.latest_version : null
+        }
+        openSignal={openSignal}
+        importSignal={importSignal}
+        onCheckUpdate={() => void runUpdateCheck(true)}
+        onNewDocument={() => setSheetModalMode('create')}
+        onOpenDocument={handleOpenProjectDialog}
+        onImportProjectFile={(file) => void handleImportProjectFile(file)}
+        onSaveDocument={() => void handleManualSave()}
+        onSaveAsDocument={() => void handleSaveAsDocument()}
         onUploadFiles={handleUploadFiles}
         onOpenExport={() => setIsExportModalOpen(true)}
         onOpenSpec={() => setIsSpecModalOpen(true)}
@@ -711,7 +936,7 @@ export function PrepressWorkspace() {
       <DocumentTabBar
         onOpenNewDocument={() => setSheetModalMode('create')}
         onSaveProject={() => void handleManualSave()}
-        onSaveProjectFile={handleSaveProjectFile}
+        onSaveProjectFile={() => void handleSaveAsDocument()}
       />
 
       <main className="relative flex min-h-0 flex-1 overflow-hidden">
@@ -874,6 +1099,17 @@ export function PrepressWorkspace() {
         itemsPerSheet={Math.max(1, artworkItems.length)}
         exportingFormat={specExportingFormat}
         onExportSpec={handleExportSpec}
+      />
+
+      <UpdateModal
+        open={isUpdateModalOpen}
+        appVersion={appVersion}
+        updateInfo={updateInfo}
+        isChecking={isCheckingUpdate}
+        isInstalling={isInstallingUpdate}
+        onClose={() => setIsUpdateModalOpen(false)}
+        onRecheck={() => void runUpdateCheck(true)}
+        onInstall={() => void handleInstallUpdate()}
       />
     </div>
   );
